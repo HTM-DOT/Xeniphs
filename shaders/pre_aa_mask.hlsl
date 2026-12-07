@@ -35,8 +35,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
     const half n = L(t + int2(0, -1)), s = L(t + int2(0, 1)), w = L(t + int2(-1, 0)), e = L(t + int2(1, 0));
     const half nw = L(t + int2(-1, -1)), ne = L(t + int2(1, -1)), sw = L(t + int2(-1, 1)), se = L(t + int2(1, 1));
 
-    // Text/HUD mask: high local contrast where the center is an outlier against >= 4 of its 8 neighbors
-    // (thin 1-2 px strokes, glyph stems, UI borders). A plain geometric edge has only 3 differing neighbors.
+    // Text/HUD mask: high local contrast where the center is an outlier against >= 5 of its 8 neighbors
+    // (thin 1 px strokes, glyph stems, UI borders). A straight geometric edge has 3 differing neighbors and the
+    // end pixel of a stair-step has 4, so >= 5 keeps AA on aliased geometry.
     const half mn = min(m, min(min(min(n, s), min(w, e)), min(min(nw, ne), min(sw, se))));
     const half mx = max(m, max(max(max(n, s), max(w, e)), max(max(nw, ne), max(sw, se))));
     const half contrast = mx - mn;
@@ -49,7 +50,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
                       ((w - m) * (e - m) > thr * thr && min(abs(w - m), abs(e - m)) > thr) ||
                       ((nw - m) * (se - m) > thr * thr && min(abs(nw - m), abs(se - m)) > thr) ||
                       ((ne - m) * (sw - m) > thr * thr && min(abs(ne - m), abs(sw - m)) > thr);
-    const half mask = (outliers >= 4u || stem) ? saturate((contrast - 0.35h) * 10.0h) : 0.0h;
+    const half mask = (outliers >= 5u || stem) ? saturate((contrast - 0.35h) * 10.0h) : 0.0h;
 
     const half3 rgbM = LoadRgb(int2(dtid.xy));
     half3 outRgb = rgbM;

@@ -182,6 +182,32 @@ XN_TEST(Hybrid_TextMask_And_StrokeContrastPreserved) {
         for (int x = x0; x <= x1; ++x) XN_EXPECT(Luma8(out, 1920, x, y) >= bg - 0.02f);
 }
 
+XN_TEST(Hybrid_PreAa_StaircaseEdgeUnmaskedAndBlended) {
+    // Thick 1:4 staircase (bright above, dark below): the classic jaggy. It is geometry, not text.
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    auto img = Solid(w, h, 32);
+    for (uint32_t x = 400; x < 560; ++x)
+        for (uint32_t y = 200; y < 300 + (x - 400) / 4; ++y) SetPixel(img, w, x, y, 224);
+    f.Run(img, w, h);
+    const auto aa = f.Debug(HybridStages::Tex::AaRgba);
+
+    uint32_t masked = 0, blended = 0, edgePx = 0;
+    for (uint32_t x = 404; x < 556; ++x) { // skip the run ends at the region's left/right sides
+        const uint32_t yEdge = 300 + (x - 400) / 4; // first dark row
+        for (uint32_t y = yEdge - 1; y <= yEdge; ++y) {
+            const size_t i = (static_cast<size_t>(y) * w + x) * 4;
+            const float src = (y < yEdge ? 224.0f : 32.0f) / 255.0f;
+            ++edgePx;
+            masked += aa[i + 3] > 0.1f;
+            blended += std::fabs(aa[i + 1] - src) > 0.02f;
+        }
+    }
+    std::cout << "  [aa] staircase: masked " << masked << "/" << edgePx << ", blended " << blended << "\n";
+    XN_EXPECT(masked == 0);
+    XN_EXPECT(blended * 2 >= edgePx); // at least half the edge pixels get smoothed
+}
+
 XN_TEST(Hybrid_OddAndTinySources_NoOutOfBounds) {
     HybridFixture f;
     const uint32_t sizes[2][2] = {{1279, 719}, {100, 60}};
