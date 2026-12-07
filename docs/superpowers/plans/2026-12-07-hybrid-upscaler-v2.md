@@ -417,4 +417,9 @@ The build must be warning-free and `git status` clean.
 
 ## Measurements
 
-*(Filled in by Task 2 Step 5.)*
+M0 (2026-12-07, Iris Xe, `UpscalePipeline_M0_FsrcnnxCoreTiming_720pAnd540p`, avg of frames 5–14):
+
+| Input | FSRCNNX p0–p6 | Legacy path total (p0–p6 + merge + downscale/CAS) |
+|---|---|---|
+| 1280x720 | 6.82 ms | 8.05 ms |
+| 960x540 | 3.40 ms | 4.31 ms |

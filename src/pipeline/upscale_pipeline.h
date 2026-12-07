@@ -12,11 +12,25 @@
 namespace xeniphs {
 
 struct PipelineTimings {
+    // Legacy plans
     float precleanMs = 0.0f;
     float cnnMs = 0.0f;
     float downscaleCasMs = 0.0f;
-    float totalMs = 0.0f;
+    float fsrcnnxCoreMs = 0.0f; // FSRCNNX p0-p6 only (Neural2xFull)
+    // Hybrid plans
+    float preAaMs = 0.0f;
+    float detailMs = 0.0f;
+    float upscaleMs = 0.0f; // EASU + RCAS
+    float flowMs = 0.0f;
+    float temporalMs = 0.0f;
+    // All plans
+    float backBufferCopyMs = 0.0f;
+    float totalMs = 0.0f; // Begin -> end of Execute
 };
+
+// Timestamp slots: 0 Begin, 1 PreAA, 2 Detail, 3 Upscale, 4 Flow, 5 Temporal, 6 ExecuteEnd, 7 BackBufferCopyEnd.
+// Legacy plans reuse 1..3 (preclean, cnn, downscale) and 4 (end of FSRCNNX p6).
+inline constexpr uint32_t kTsCount = 8;
 
 class UpscalePipeline {
 public:
@@ -34,6 +48,10 @@ public:
                  uint32_t dstW,
                  uint32_t dstH,
                  const AppConfig& cfg);
+
+    // Call after CopyOutputToBackBuffer (or right after Execute when there is none):
+    // writes timestamp slot 7 and resolves all slots for ResolveTimings.
+    void EndFrame(ID3D12GraphicsCommandList* cmd);
 
     // Call after GPU execution completes to read resolved GPU timestamp timings
     void ResolveTimings();

@@ -76,6 +76,7 @@ int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overla
             return 1;
         }
         overlay.CopyOutputToBackBuffer(ctx.CommandList());
+        pipe.EndFrame(ctx.CommandList());
         ctx.ExecuteAndWait();
         overlay.Present(false);
         pipe.ResolveTimings();
@@ -86,7 +87,17 @@ int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overla
     if (AttachConsole(ATTACH_PARENT_PROCESS)) {
         FILE* fp = nullptr;
         freopen_s(&fp, "CONOUT$", "w", stdout);
-        std::cout << "[smoke-test] OK — Intel Iris Xe FSRCNNX 8-0-4-1 avg: " << avgMs << " ms\n";
+        const PipelineTimings t = pipe.LastTimings();
+        std::cout << "[smoke-test] OK — Intel Iris Xe avg total: " << avgMs << " ms (last frame:";
+        const std::pair<const char*, float> fields[] = {
+            {"preclean", t.precleanMs}, {"cnn", t.cnnMs}, {"fsrcnnx-core", t.fsrcnnxCoreMs},
+            {"downscale+cas", t.downscaleCasMs}, {"preAA", t.preAaMs}, {"detail", t.detailMs},
+            {"easu+rcas", t.upscaleMs}, {"flow", t.flowMs}, {"temporal", t.temporalMs},
+            {"backbuffer-copy", t.backBufferCopyMs}};
+        for (const auto& [name, v] : fields) {
+            if (v > 0.0f) std::cout << " " << name << "=" << v;
+        }
+        std::cout << " ms)\n";
     }
     return (avgMs > 0.0f && avgMs < 16.67f) ? 0 : 1;
 }
@@ -226,6 +237,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
                 if (pipeline.Execute(ctx.CommandList(), frame.resource, frame.width, frame.height,
                                      overlay.OutputUavTexture(), overlay.Width(), overlay.Height(), cfg)) {
                     overlay.CopyOutputToBackBuffer(ctx.CommandList());
+                    pipeline.EndFrame(ctx.CommandList());
                     ctx.ExecuteAndWait();
                     if (!overlay.IsVisible()) {
                         overlay.Show();

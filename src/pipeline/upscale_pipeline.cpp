@@ -343,7 +343,7 @@ bool UpscalePipeline::Execute(ID3D12GraphicsCommandList* cmd,
     auto* dev = ctx_->Device();
     auto* tsHeap = ctx_->TimestampHeap();
 
-    // Timestamp slots: 0=start, 1=after preclean, 2=after cnn, 3=after downscale+cas
+    // Timestamp slots (see kTsCount): 0=start, 1=after preclean, 2=after cnn, 3=after downscale+cas, 6=end
     cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
 
     // Descriptor layout in heap:
@@ -427,6 +427,8 @@ bool UpscalePipeline::Execute(ID3D12GraphicsCommandList* cmd,
         dispatchFs(psoFsrcnnx_[6].Get(), texFsPing_[0].Get(), texFsPing_[1].Get(), nullptr, nullptr, texArtLuma4_.Get(), nullptr, gx12, gy16);
         transPair(texFsPing_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Transition(cmd, texArtLuma4_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 4); // FSRCNNX p0-p6 done (M0 core timing)
 
         // Pass 7: Depth-to-space 2x luma + BT.709 chroma merge -> texUpscaled2x_
         dispatchFs(psoArtCnnMerge_.Get(), srcTex, texArtLuma4_.Get(), nullptr, nullptr, texUpscaled2x_.Get(), nullptr, (srcW * 2 + 7) / 8, (srcH * 2 + 7) / 8);
@@ -598,8 +600,14 @@ bool UpscalePipeline::Execute(ID3D12GraphicsCommandList* cmd,
     }
 
     cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 3);
-    cmd->ResolveQueryData(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, ctx_->TimestampReadback(), 0);
+    cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 6);
     return true;
+}
+
+void UpscalePipeline::EndFrame(ID3D12GraphicsCommandList* cmd) {
+    if (!ctx_ || !ctx_->TimestampHeap()) return;
+    cmd->EndQuery(ctx_->TimestampHeap(), D3D12_QUERY_TYPE_TIMESTAMP, 7);
+    cmd->ResolveQueryData(ctx_->TimestampHeap(), D3D12_QUERY_TYPE_TIMESTAMP, 0, kTsCount, ctx_->TimestampReadback(), 0);
 }
 
 void UpscalePipeline::ResolveTimings() {
@@ -607,22 +615,34 @@ void UpscalePipeline::ResolveTimings() {
         return;
     }
     uint64_t* ts = nullptr;
-    D3D12_RANGE range{ 0, 4 * sizeof(uint64_t) };
-    if (SUCCEEDED(ctx_->TimestampReadback()->Map(0, &range, reinterpret_cast<void**>(&ts)))) {
-        const double invFreqMs = 1000.0 / static_cast<double>(ctx_->TimestampFrequency());
-        lastTimings_.precleanMs = (lastExecutedPlan_ == UpscalePlan::Bypass)
-            ? 0.0f
-            : static_cast<float>((ts[1] - ts[0]) * invFreqMs);
-        lastTimings_.cnnMs = (lastExecutedPlan_ == UpscalePlan::Neural2xFull ||
-                              lastExecutedPlan_ == UpscalePlan::ArtCnnUltra ||
-                              lastExecutedPlan_ == UpscalePlan::Neural2xLite)
-            ? static_cast<float>((ts[2] - ts[1]) * invFreqMs)
-            : 0.0f;
-        lastTimings_.downscaleCasMs = static_cast<float>((ts[3] - ts[2]) * invFreqMs);
-        lastTimings_.totalMs = static_cast<float>((ts[3] - ts[0]) * invFreqMs);
-        D3D12_RANGE empty{ 0, 0 };
-        ctx_->TimestampReadback()->Unmap(0, &empty);
+    D3D12_RANGE range{ 0, kTsCount * sizeof(uint64_t) };
+    if (FAILED(ctx_->TimestampReadback()->Map(0, &range, reinterpret_cast<void**>(&ts)))) {
+        return;
     }
+    const double invFreqMs = 1000.0 / static_cast<double>(ctx_->TimestampFrequency());
+    auto ms = [&](uint32_t from, uint32_t to) {
+        return ts[to] > ts[from] ? static_cast<float>((ts[to] - ts[from]) * invFreqMs) : 0.0f;
+    };
+    PipelineTimings t{};
+    const UpscalePlan p = lastExecutedPlan_;
+    if (p == UpscalePlan::Hybrid || p == UpscalePlan::Hybrid2xLowRes) {
+        t.preAaMs = ms(0, 1);
+        t.detailMs = ms(1, 2);
+        t.upscaleMs = ms(2, 3);
+        t.flowMs = ms(3, 4);
+        t.temporalMs = ms(4, 5);
+    } else {
+        t.precleanMs = (p == UpscalePlan::Bypass) ? 0.0f : ms(0, 1);
+        const bool cnn = (p == UpscalePlan::Neural2xFull || p == UpscalePlan::ArtCnnUltra || p == UpscalePlan::Neural2xLite);
+        t.cnnMs = cnn ? ms(1, 2) : 0.0f;
+        t.downscaleCasMs = ms(2, 3);
+        t.fsrcnnxCoreMs = (p == UpscalePlan::Neural2xFull) ? ms(1, 4) : 0.0f;
+    }
+    t.totalMs = ms(0, 6);
+    t.backBufferCopyMs = ms(6, 7);
+    lastTimings_ = t;
+    D3D12_RANGE empty{ 0, 0 };
+    ctx_->TimestampReadback()->Unmap(0, &empty);
 }
 
 } // namespace xeniphs
