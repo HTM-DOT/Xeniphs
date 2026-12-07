@@ -29,16 +29,41 @@ XN_TEST(UpscalePlan_1080p_Auto_Bypass) {
     XN_EXPECT(SelectUpscalePlan(1920, 1080, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Bypass);
 }
 
-XN_TEST(UpscalePlan_720p_Auto_Neural2xFull) {
-    XN_EXPECT(SelectUpscalePlan(1280, 720, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Neural2xFull);
+XN_TEST(UpscalePlan_720p_Auto_Hybrid) {
+    XN_EXPECT(SelectUpscalePlan(1280, 720, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Hybrid);
 }
 
-XN_TEST(UpscalePlan_900p_Auto_Neural2xLite) {
-    XN_EXPECT(SelectUpscalePlan(1600, 900, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Neural2xLite);
+XN_TEST(UpscalePlan_900p_Auto_Hybrid) {
+    XN_EXPECT(SelectUpscalePlan(1600, 900, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Hybrid);
 }
 
-XN_TEST(UpscalePlan_Odd720p_Auto_Neural2xFull) {
-    XN_EXPECT(SelectUpscalePlan(1279, 719, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Neural2xFull);
+XN_TEST(UpscalePlan_1080pSource_Auto_StillBypass) {
+    XN_EXPECT(SelectUpscalePlan(1920, 1080, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Bypass);
+}
+
+XN_TEST(UpscalePlan_Neural2x_KeepsLegacyTiers) {
+    XN_EXPECT(SelectUpscalePlan(1280, 720, 1920, 1080, UpscaleMode::Neural2x) == UpscalePlan::Neural2xFull);
+    XN_EXPECT(SelectUpscalePlan(1279, 719, 1920, 1080, UpscaleMode::Neural2x) == UpscalePlan::Neural2xFull);
+    XN_EXPECT(SelectUpscalePlan(1600, 900, 1920, 1080, UpscaleMode::Neural2x) == UpscalePlan::Neural2xLite);
+}
+
+XN_TEST(UpscalePlan_540p_Hybrid2xOnlyWhenEnabledAndMagnifying) {
+    const uint32_t saved = kHybrid2xMaxSrcHeight;
+    kHybrid2xMaxSrcHeight = 0;
+    XN_EXPECT(SelectUpscalePlan(960, 540, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Hybrid);
+    kHybrid2xMaxSrcHeight = 540;
+    XN_EXPECT(SelectUpscalePlan(960, 540, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Hybrid2xLowRes);
+    kHybrid2xMaxSrcHeight = 720;
+    XN_EXPECT(SelectUpscalePlan(1280, 720, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Hybrid); // 2x would minify
+    kHybrid2xMaxSrcHeight = saved;
+}
+
+XN_TEST(HybridTuning_ProfilesMatchSpec) {
+    const auto r = TuningFor(UpscaleProfile::Realistic3D);
+    const auto s = TuningFor(UpscaleProfile::Stylized);
+    XN_EXPECT(r.edgeThreshold == 0.08f && s.edgeThreshold == 0.06f);
+    XN_EXPECT(r.temporalGamma == 1.0f && s.temporalGamma == 1.25f);
+    XN_EXPECT(r.maxHistoryStatic == 0.65f && s.maxHistoryStatic == 0.65f);
 }
 
 XN_TEST(UpscalePlan_Direct1x_And_Off) {

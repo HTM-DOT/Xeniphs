@@ -35,3 +35,25 @@ XN_TEST(OverlayWindow_CreatesClickThrough1080pFlipSwapChain) {
     overlay.Shutdown();
     ctx.Shutdown();
 }
+
+XN_TEST(OverlayWindow_WaitableSwapChain_PacesPresents) {
+    auto sel = SelectGpuAdapter(true);
+    XN_EXPECT(sel.adapter != nullptr);
+    D3D12Context ctx;
+    std::string err;
+    XN_EXPECT(ctx.Initialize(sel.adapter.Get(), err));
+    OverlayWindow overlay;
+    XN_EXPECT(overlay.Initialize(ctx, GetModuleHandleW(nullptr), err));
+    overlay.Show();
+    for (int i = 0; i < 10; ++i) {
+        XN_EXPECT(overlay.WaitForNextFrame(100));
+        XN_EXPECT(ctx.ResetCommandList());
+        overlay.CopyOutputToBackBuffer(ctx.CommandList());
+        ctx.Execute();
+        overlay.Present();
+    }
+    XN_EXPECT(overlay.MissedVblanksLastSecond() < 1000u);
+    overlay.Hide();
+    overlay.Shutdown();
+    ctx.Shutdown();
+}

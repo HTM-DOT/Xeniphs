@@ -59,8 +59,20 @@ UpscalePlan SelectUpscalePlan(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint3
         return exceedsFull2xBudget ? UpscalePlan::Neural2xLite : UpscalePlan::Neural2xFull;
     }
 
-    // Auto
-    return exceedsFull2xBudget ? UpscalePlan::Neural2xLite : UpscalePlan::Neural2xFull;
+    // Auto: the 2x tier only where 2x still magnifies into the content rect (EASU never minifies).
+    const RectU32 rect = ComputeContentRect(srcW, srcH, dstW, dstH);
+    if (kHybrid2xMaxSrcHeight > 0 && srcH <= kHybrid2xMaxSrcHeight &&
+        srcW * 2 <= rect.width && srcH * 2 <= rect.height) {
+        return UpscalePlan::Hybrid2xLowRes;
+    }
+    return UpscalePlan::Hybrid;
+}
+
+HybridTuning TuningFor(UpscaleProfile profile) {
+    if (profile == UpscaleProfile::Stylized) {
+        return HybridTuning{0.06f, 0.8f, 1.25f, 0.65f};
+    }
+    return HybridTuning{0.08f, 0.6f, 1.0f, 0.65f};
 }
 
 } // namespace xeniphs

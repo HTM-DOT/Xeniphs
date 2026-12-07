@@ -33,6 +33,11 @@ public:
     bool ResetCommandList();
     void AbortCommandList();
     void ExecuteAndWait();
+    // Submits without waiting. The next ResetCommandList waits for this submission, because the
+    // descriptor heap and timestamp readback are shared across frames.
+    void Execute();
+    uint64_t LastSubmittedFence() const { return lastSubmitted_; }
+    uint64_t CompletedFence() const { return fence_ ? fence_->GetCompletedValue() : 0; }
     void WaitForGpu();
 
     D3D12_CPU_DESCRIPTOR_HANDLE CpuHandle(uint32_t index) const;
@@ -49,6 +54,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
     HANDLE fenceEvent_ = nullptr;
     uint64_t fenceValue_ = 0;
+    uint64_t lastSubmitted_ = 0;
     uint64_t timestampFreq_ = 0;
     uint32_t srvUavDescSize_ = 0;
     uint32_t frameIndex_ = 0;

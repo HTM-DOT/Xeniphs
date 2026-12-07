@@ -117,6 +117,10 @@ void D3D12Context::Shutdown() {
 }
 
 bool D3D12Context::ResetCommandList() {
+    if (lastSubmitted_ > 0 && fence_->GetCompletedValue() < lastSubmitted_) {
+        fence_->SetEventOnCompletion(lastSubmitted_, fenceEvent_);
+        WaitForSingleObject(fenceEvent_, INFINITE);
+    }
     if (FAILED(allocators_[frameIndex_]->Reset())) {
         return false;
     }
@@ -137,6 +141,17 @@ void D3D12Context::ExecuteAndWait() {
     ID3D12CommandList* lists[] = { cmdList_.Get() };
     queue_->ExecuteCommandLists(1, lists);
     WaitForGpu();
+    frameIndex_ = (frameIndex_ + 1) % kFrameCount;
+}
+
+void D3D12Context::Execute() {
+    cmdList_->Close();
+    ID3D12CommandList* lists[] = { cmdList_.Get() };
+    queue_->ExecuteCommandLists(1, lists);
+    const uint64_t signalVal = ++fenceValue_;
+    if (SUCCEEDED(queue_->Signal(fence_.Get(), signalVal))) {
+        lastSubmitted_ = signalVal;
+    }
     frameIndex_ = (frameIndex_ + 1) % kFrameCount;
 }
 

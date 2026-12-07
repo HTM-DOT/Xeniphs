@@ -24,6 +24,15 @@ set(XENIPHS_SHADERS
     cnn_2x
     downscale_cas
     artcnn_merge
+    pre_aa_mask
+    upscale_easu
+    sharpen_rcas
+    flow_downsample
+    optical_flow_coarse
+    flow_median
+    scene_cut_reduce
+    temporal_stabilize
+    cursor_composite
     fsrcnnx/fsrcnnx_p0
     fsrcnnx/fsrcnnx_p1
     fsrcnnx/fsrcnnx_p2
@@ -55,7 +64,7 @@ foreach(SHADER_NAME ${XENIPHS_SHADERS})
     add_custom_command(
         OUTPUT "${CSO_OUT}"
         COMMAND "${DXC_EXECUTABLE}" -T cs_6_2 -E main -enable-16bit-types -O3 -Fo "${CSO_OUT}" "${HLSL_SRC}"
-        DEPENDS "${HLSL_SRC}"
+        DEPENDS "${HLSL_SRC}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/hybrid_common.hlsli"
         COMMENT "Compiling SM 6.2 FP16 shader ${SHADER_NAME}.hlsl"
         VERBATIM
     )
@@ -69,14 +78,16 @@ add_library(xeniphs_core STATIC
     src/gpu/d3d12_context.cpp
     src/pipeline/weight_loader.cpp
     src/pipeline/upscale_pipeline.cpp
+    src/pipeline/hybrid_stages.cpp
     src/capture/wgc_capture.cpp
     src/overlay/overlay_window.cpp
+    src/overlay/cursor_overlay.cpp
     src/app/hotkey_tray.cpp
     src/app/main_window.cpp
 )
 add_dependencies(xeniphs_core xeniphs_shaders)
 target_include_directories(xeniphs_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(xeniphs_core PUBLIC d3d12 d3d11 dxgi dxguid windowsapp dwmapi shell32 user32 comctl32 gdi32)
+target_link_libraries(xeniphs_core PUBLIC d3d12 d3d11 dxgi dxguid windowsapp dwmapi shell32 user32 comctl32 gdi32 magnification)
 
 add_executable(xeniphs WIN32
     src/main.cpp
@@ -100,6 +111,9 @@ add_executable(xeniphs_tests
     tests/test_overlay.cpp
     tests/test_hotkey_tray.cpp
     tests/test_main_window.cpp
+    tests/test_frame_pacer.cpp
+    tests/test_hybrid_stages.cpp
+    tests/test_cursor_overlay.cpp
 )
 target_compile_definitions(xeniphs_tests PRIVATE
     XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -108,3 +122,12 @@ target_compile_definitions(xeniphs_tests PRIVATE
 target_link_libraries(xeniphs_tests PRIVATE xeniphs_core)
 target_include_directories(xeniphs_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 add_test(NAME xeniphs_tests COMMAND xeniphs_tests)
+
+# Headless image upscale for quality comparisons (tools/compare_upscale.py).
+add_executable(xeniphs_upscale_image tools/upscale_image.cpp)
+target_compile_definitions(xeniphs_upscale_image PRIVATE
+    XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    XENIPHS_SHADER_DIR="${XENIPHS_SHADER_OUT_DIR}"
+)
+target_link_libraries(xeniphs_upscale_image PRIVATE xeniphs_core)
+target_include_directories(xeniphs_upscale_image PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
