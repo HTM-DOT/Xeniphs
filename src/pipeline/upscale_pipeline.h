@@ -61,6 +61,8 @@ public:
 
 private:
     bool EnsureIntermediateTextures(uint32_t srcW, uint32_t srcH, UpscalePlan plan);
+    void RecordFsrcnnxCore(ID3D12GraphicsCommandList* cmd, ID3D12Resource* srcTex, uint32_t srcW, uint32_t srcH,
+                           const AppConfig& cfg);
     bool UploadWeightBuffer(const WeightBlob& blob, Microsoft::WRL::ComPtr<ID3D12Resource>& outBuf);
 
     D3D12Context* ctx_ = nullptr;

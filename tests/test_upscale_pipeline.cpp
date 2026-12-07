@@ -45,6 +45,7 @@ XN_TEST(UpscalePipeline_720pTo1080p_AutoHybrid_RunsUnder8msOnIrisXe) {
     const float avgMs = sumMs / 10.0f;
     std::cout << "  [Iris Xe 720p->1080p hybrid avg] " << avgMs << " ms"
               << " (preAA=" << pipe.LastTimings().preAaMs
+              << "ms, detail=" << pipe.LastTimings().detailMs
               << "ms, upscale=" << pipe.LastTimings().upscaleMs << "ms)\n";
     XN_EXPECT(avgMs > 0.0f && avgMs < 8.0f);
 

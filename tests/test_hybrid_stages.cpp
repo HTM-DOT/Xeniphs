@@ -193,3 +193,79 @@ XN_TEST(Hybrid_OddAndTinySources_NoOutOfBounds) {
         XN_EXPECT(AllFiniteUnit(f.Debug(HybridStages::Tex::Upscaled)));
     }
 }
+
+namespace {
+
+// 1280x720: dark (0.2) left, bright (0.8) right, step at x=640 blurred with [1,2,1]/4 -> 3 px ramp.
+std::vector<uint8_t> BlurredStep(uint32_t w, uint32_t h) {
+    auto buf = Solid(w, h, 51);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            uint8_t v = x < 639 ? 51 : (x == 639 ? 89 : (x == 640 ? 166 : 204));
+            SetPixel(buf, w, x, y, v);
+        }
+    return buf;
+}
+
+} // namespace
+
+XN_TEST(Hybrid_Detail_IncreasesEdgeEnergyWithoutRinging) {
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    const auto img = BlurredStep(w, h);
+    f.Run(img, w, h);
+    const auto det = f.Debug(HybridStages::Tex::DetailLuma);
+    XN_EXPECT(det.size() == static_cast<size_t>(w) * h);
+    if (det.size() != static_cast<size_t>(w) * h) return;
+
+    float srcEnergy = 0.0f, detEnergy = 0.0f, mx = 0.0f, mn = 1.0f;
+    for (uint32_t y = 100; y < 620; ++y)
+        for (uint32_t x = 630; x < 650; ++x) {
+            srcEnergy += std::abs(Luma8(img, w, x + 1, y) - Luma8(img, w, x, y));
+            const size_t i = static_cast<size_t>(y) * w + x;
+            detEnergy += std::abs(det[i + 1] - det[i]);
+            mx = std::max(mx, det[i]);
+            mn = std::min(mn, det[i]);
+        }
+    // Edge band sharpness: energy over the 3 px ramp, not total variation (which is invariant); use max step.
+    float srcStep = 0.0f, detStep = 0.0f;
+    for (uint32_t x = 630; x < 650; ++x) {
+        const size_t i = static_cast<size_t>(360) * w + x;
+        srcStep = std::max(srcStep, Luma8(img, w, x + 1, 360) - Luma8(img, w, x, 360));
+        detStep = std::max(detStep, det[i + 1] - det[i]);
+    }
+    std::cout << "  [detail] max step src " << srcStep << " -> detail " << detStep << ", range [" << mn << ", " << mx
+              << "], band energy " << srcEnergy << " -> " << detEnergy << "\n";
+    XN_EXPECT(detStep > 1.10f * srcStep);
+    XN_EXPECT(mx <= 0.8f + 0.01f && mn >= 0.2f - 0.01f);
+}
+
+XN_TEST(Hybrid_Detail_Fp16Safety) {
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    auto impulse = Solid(w, h, 0);
+    SetPixel(impulse, w, 640, 360, 255);
+    const std::vector<std::vector<uint8_t>> inputs = {Solid(w, h, 0), Solid(w, h, 255), Checker1px(w, h), impulse};
+    for (const auto& in : inputs) {
+        f.Run(in, w, h);
+        XN_EXPECT(AllFiniteUnit(f.Debug(HybridStages::Tex::DetailLuma)));
+    }
+}
+
+XN_TEST(Hybrid_2xLowRes_540p_RunsWhenEnabled) {
+    const uint32_t saved = kHybrid2xMaxSrcHeight;
+    kHybrid2xMaxSrcHeight = 540;
+    XN_EXPECT(SelectUpscalePlan(960, 540, 1920, 1080, UpscaleMode::Auto) == UpscalePlan::Hybrid2xLowRes);
+    {
+        HybridFixture f;
+        XN_EXPECT((ComputeContentRect(960, 540, 1920, 1080) == RectU32{0, 0, 1920, 1080}));
+        auto out = f.Run(Solid(960, 540, 128), 960, 540);
+        XN_EXPECT(Luma8(out, 1920, 0, 0) > 0.3f && Luma8(out, 1920, 960, 540) > 0.3f &&
+                  Luma8(out, 1920, 1919, 1079) > 0.3f);
+        XN_EXPECT(AllFiniteUnit(f.Debug(HybridStages::Tex::Upscaled)));
+        const float detailMs = f.pipe.LastTimings().detailMs;
+        std::cout << "  [2B] 540p FSRCNNX grid stage " << detailMs << " ms\n";
+        XN_EXPECT(detailMs > 0.0f); // the FSRCNNX grid ran inside the Stage 2 window
+    }
+    kHybrid2xMaxSrcHeight = saved;
+}

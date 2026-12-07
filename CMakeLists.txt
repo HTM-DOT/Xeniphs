@@ -25,6 +25,7 @@ set(XENIPHS_SHADERS
     downscale_cas
     artcnn_merge
     pre_aa_mask
+    detail_luma_1x
     upscale_easu
     sharpen_rcas
     fsrcnnx/fsrcnnx_p0
