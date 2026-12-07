@@ -10,12 +10,44 @@ if(MSVC)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 endif()
 
+find_program(DXC_EXECUTABLE
+    NAMES dxc
+    HINTS "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64"
+    REQUIRED
+)
+
+set(XENIPHS_SHADER_OUT_DIR "${CMAKE_BINARY_DIR}/shaders")
+file(MAKE_DIRECTORY "${XENIPHS_SHADER_OUT_DIR}")
+
+set(XENIPHS_SHADERS
+    preclean
+    cnn_2x
+    downscale_cas
+)
+
+set(XENIPHS_COMPILED_SHADERS)
+foreach(SHADER_NAME ${XENIPHS_SHADERS})
+    set(HLSL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER_NAME}.hlsl")
+    set(CSO_OUT "${XENIPHS_SHADER_OUT_DIR}/${SHADER_NAME}.cso")
+    add_custom_command(
+        OUTPUT "${CSO_OUT}"
+        COMMAND "${DXC_EXECUTABLE}" -T cs_6_2 -E main -enable-16bit-types -O3 -Fo "${CSO_OUT}" "${HLSL_SRC}"
+        DEPENDS "${HLSL_SRC}"
+        COMMENT "Compiling SM 6.2 FP16 shader ${SHADER_NAME}.hlsl"
+        VERBATIM
+    )
+    list(APPEND XENIPHS_COMPILED_SHADERS "${CSO_OUT}")
+endforeach()
+add_custom_target(xeniphs_shaders ALL DEPENDS ${XENIPHS_COMPILED_SHADERS})
+
 add_library(xeniphs_core STATIC
     src/core/config.cpp
     src/gpu/adapter_selector.cpp
     src/gpu/d3d12_context.cpp
     src/pipeline/weight_loader.cpp
+    src/pipeline/upscale_pipeline.cpp
 )
+add_dependencies(xeniphs_core xeniphs_shaders)
 target_include_directories(xeniphs_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(xeniphs_core PUBLIC d3d12 dxgi dxguid)
 
@@ -26,8 +58,12 @@ add_executable(xeniphs_tests
     tests/test_config.cpp
     tests/test_gpu_d3d12.cpp
     tests/test_weights.cpp
+    tests/test_upscale_pipeline.cpp
 )
-target_compile_definitions(xeniphs_tests PRIVATE XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(xeniphs_tests PRIVATE
+    XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    XENIPHS_SHADER_DIR="${XENIPHS_SHADER_OUT_DIR}"
+)
 target_link_libraries(xeniphs_tests PRIVATE xeniphs_core)
 target_include_directories(xeniphs_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 add_test(NAME xeniphs_tests COMMAND xeniphs_tests)
