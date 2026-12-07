@@ -1,5 +1,5 @@
 // Headless image upscale for quality comparisons: runs the real pipeline offscreen (no window, no swap chain).
-// Usage: xeniphs_upscale_image <in.rgba> <w> <h> <out.rgba> <outW> <outH> <auto|neural2x|artcnn> [frames]
+// Usage: xeniphs_upscale_image <in.rgba> <w> <h> <out.rgba> <outW> <outH> <auto|neural2x|artcnn> [frames] [dump|-] [sharpness]
 // Raw files are tightly packed RGBA8; tools/compare_upscale.py does the PNG conversion.
 #include "gpu/adapter_selector.h"
 #include "gpu/d3d12_context.h"
@@ -42,9 +42,11 @@ int main(int argc, char** argv) {
             return 1;
         }
         AppConfig cfg;
+        if (argc > 10) cfg.sharpness = std::stof(argv[10]);
         cfg.mode = mode == "neural2x" ? UpscaleMode::Neural2x : mode == "artcnn" ? UpscaleMode::ArtCnnUltra : UpscaleMode::Auto;
         auto src = CreateTextureWithUpload(ctx, w, h, rgba);
         auto dst = CreateOutputTexture(ctx, outW, outH);
+        PipelineTimings t{};
         for (int i = 0; i < frames; ++i) {
             if (!ctx.ResetCommandList() ||
                 !pipe.Execute(ctx.CommandList(), src.tex.Get(), w, h, dst.tex.Get(), outW, outH, cfg)) {
@@ -53,7 +55,19 @@ int main(int argc, char** argv) {
             }
             pipe.EndFrame(ctx.CommandList());
             ctx.ExecuteAndWait();
+            pipe.ResolveTimings();
+            if (i >= frames / 2) { // average the second half (GPU clocks settled)
+                const auto& l = pipe.LastTimings();
+                const float n = static_cast<float>(frames - frames / 2);
+                t.preAaMs += l.preAaMs / n;
+                t.upscaleMs += l.upscaleMs / n;
+                t.flowMs += l.flowMs / n;
+                t.temporalMs += l.temporalMs / n;
+                t.totalMs += l.totalMs / n;
+            }
         }
+        std::cerr << "avg ms: preAA=" << t.preAaMs << " upscale=" << t.upscaleMs << " flow=" << t.flowMs
+                  << " temporal=" << t.temporalMs << " total=" << t.totalMs << '\n';
         const auto out = ReadbackTexture(ctx, dst);
         std::ofstream o(argv[4], std::ios::binary);
         o.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));

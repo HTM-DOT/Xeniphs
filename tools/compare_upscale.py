@@ -1,10 +1,11 @@
 """Compare 720p -> 1080p upscalers against native 1080p screenshots, headless.
 
-For each native 1920x1080 image: make a 720p input (point-sampled = game rendered at 720p without AA,
-area = with AA), upscale it with Xeniphs (via build/Release/xeniphs_upscale_image.exe) and classic
-filters, then score each against the native frame and write zoomed side-by-side crops.
+Native frames (width >= 1900): crop to a multiple of 3, make a 1/1.5 input (point-sampled = game rendered
+at low res without AA, area = with AA), upscale it 1.5x with Xeniphs (build/Release/xeniphs_upscale_image.exe)
+and classic filters, score each against the native frame and write zoomed side-by-side crops.
+Real low-res frames (narrower): upscale to 1920x1080 with Xeniphs and Lanczos for visual comparison.
 
-Usage: python tools/compare_upscale.py <out_dir> <img1.png> [img2.png ...]
+Usage: python tools/compare_upscale.py <out_dir> [images...]   (default: bench/reference/*)
 """
 import csv
 import subprocess
@@ -17,7 +18,6 @@ from scipy.ndimage import gaussian_filter, sobel
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ROOT / "build" / "Release" / "xeniphs_upscale_image.exe"
-SRC_W, SRC_H, DST_W, DST_H = 1280, 720, 1920, 1080
 
 
 def luma(a):
@@ -44,13 +44,13 @@ def grad(a):
     return np.hypot(sobel(l, 0), sobel(l, 1))
 
 
-def xeniphs(src, mode, tmp):
+def xeniphs(src, mode, tmp, dst_w, dst_h):
     raw_in, raw_out = tmp / "in.rgba", tmp / "out.rgba"
     rgba = np.dstack([src, np.full(src.shape[:2], 255, np.uint8)])
     raw_in.write_bytes(rgba.tobytes())
-    subprocess.run([str(EXE), str(raw_in), str(SRC_W), str(SRC_H), str(raw_out), str(DST_W), str(DST_H), mode, "4"],
-                   check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return np.frombuffer(raw_out.read_bytes(), np.uint8).reshape(DST_H, DST_W, 4)[..., :3].copy()
+    subprocess.run([str(EXE), str(raw_in), str(src.shape[1]), str(src.shape[0]), str(raw_out), str(dst_w), str(dst_h),
+                    mode, "4"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return np.frombuffer(raw_out.read_bytes(), np.uint8).reshape(dst_h, dst_w, 4)[..., :3].copy()
 
 
 def crops_for(ref, n=3, size=160):
@@ -58,8 +58,9 @@ def crops_for(ref, n=3, size=160):
     g = grad(ref.astype(np.float32) / 255)
     picks = []
     step = size // 2
+    h, w = g.shape
     cells = sorted(((g[y:y + size, x:x + size].mean(), x, y)
-                    for y in range(0, DST_H - size, step) for x in range(0, DST_W - size, step)), reverse=True)
+                    for y in range(0, h - size, step) for x in range(0, w - size, step)), reverse=True)
     for _, x, y in cells:
         if all(abs(x - px) >= size or abs(y - py) >= size for px, py in picks):
             picks.append((x, y))
@@ -85,20 +86,28 @@ def sheet(path, ref, outs, picks, size=160, zoom=3):
 def main():
     out_dir = Path(sys.argv[1])
     out_dir.mkdir(parents=True, exist_ok=True)
+    images = [Path(a) for a in sys.argv[2:]] or sorted((ROOT / "bench" / "reference").glob("*.*"))
     rows = []
-    for img_path in map(Path, sys.argv[2:]):
+    for img_path in images:
         ref = np.asarray(Image.open(img_path).convert("RGB"))
-        if ref.shape[:2] != (DST_H, DST_W):
-            print(f"skip {img_path.name}: {ref.shape[1]}x{ref.shape[0]}")
+        if ref.shape[1] < 1900:  # a real low-res render: upscale for viewing (no aligned reference)
+            Image.fromarray(xeniphs(ref, "auto", out_dir, 1920, 1080)).save(out_dir / f"{img_path.stem}_xeniphs.png")
+            fit = min(1920 / ref.shape[1], 1080 / ref.shape[0])
+            size = (round(ref.shape[1] * fit), round(ref.shape[0] * fit))
+            Image.fromarray(ref).resize(size, Image.LANCZOS).save(out_dir / f"{img_path.stem}_lanczos.png")
+            print(f"done {img_path.name} (real low-res, visual only)", flush=True)
             continue
+        ref = np.ascontiguousarray(ref[: ref.shape[0] // 3 * 3, : ref.shape[1] // 3 * 3])  # exact 1.5x ratio
+        DST_H, DST_W = ref.shape[:2]
+        SRC_W, SRC_H = DST_W * 2 // 3, DST_H * 2 // 3
         refF = ref.astype(np.float32) / 255
         gref = grad(refF).mean()
         picks = crops_for(ref)
         for kind, filt in (("aliased", Image.NEAREST), ("smooth", Image.BOX)):
             src = np.asarray(Image.fromarray(ref).resize((SRC_W, SRC_H), filt))
             outs = {
-                "xeniphs auto": xeniphs(src, "auto", out_dir),
-                "fsrcnnx legacy": xeniphs(src, "neural2x", out_dir),
+                "xeniphs auto": xeniphs(src, "auto", out_dir, DST_W, DST_H),
+                "fsrcnnx legacy": xeniphs(src, "neural2x", out_dir, DST_W, DST_H),
                 "lanczos": np.asarray(Image.fromarray(src).resize((DST_W, DST_H), Image.LANCZOS)),
                 "bicubic": np.asarray(Image.fromarray(src).resize((DST_W, DST_H), Image.BICUBIC)),
                 "bilinear": np.asarray(Image.fromarray(src).resize((DST_W, DST_H), Image.BILINEAR)),
