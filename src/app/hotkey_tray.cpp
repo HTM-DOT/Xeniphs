@@ -14,6 +14,7 @@ enum MenuId : UINT {
     kCmdModeAuto = 1004,
     kCmdModeDirect1x = 1005,
     kCmdModeOff = 1006,
+    kCmdModeArtCnnUltra = 1011,
     kCmdSharpLow = 1007,
     kCmdSharpMed = 1008,
     kCmdSharpHigh = 1009,
@@ -115,7 +116,9 @@ void HotkeyTray::ShowContextMenu() {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     AppendMenuW(menu, MF_STRING | (config_->mode == UpscaleMode::Auto ? MF_CHECKED : 0),
-                kCmdModeAuto, L"Modo: Auto (CNN 2x -> 1080p)");
+                kCmdModeAuto, L"Modo: Auto — FSRCNNX Neural 2x (60 FPS)");
+    AppendMenuW(menu, MF_STRING | (config_->mode == UpscaleMode::ArtCnnUltra ? MF_CHECKED : 0),
+                kCmdModeArtCnnUltra, L"Modo: ArtCNN C4F16 Ultra (Ideal p/ 30 FPS)");
     AppendMenuW(menu, MF_STRING | (config_->mode == UpscaleMode::Direct1x ? MF_CHECKED : 0),
                 kCmdModeDirect1x, L"Modo: Direto 1x -> 1080p");
     AppendMenuW(menu, MF_STRING | (config_->mode == UpscaleMode::Off ? MF_CHECKED : 0),
@@ -153,6 +156,7 @@ LRESULT HotkeyTray::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             case kCmdProfile3D: config_->profile = UpscaleProfile::Realistic3D; break;
             case kCmdProfileStylized: config_->profile = UpscaleProfile::Stylized; break;
             case kCmdModeAuto: config_->mode = UpscaleMode::Auto; break;
+            case kCmdModeArtCnnUltra: config_->mode = UpscaleMode::ArtCnnUltra; break;
             case kCmdModeDirect1x: config_->mode = UpscaleMode::Direct1x; break;
             case kCmdModeOff: config_->mode = UpscaleMode::Off; break;
             case kCmdSharpLow: config_->sharpness = 0.20f; break;

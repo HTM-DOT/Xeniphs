@@ -49,6 +49,10 @@ UpscalePlan SelectUpscalePlan(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint3
         return UpscalePlan::Direct1x;
     }
 
+    if (mode == UpscaleMode::ArtCnnUltra) {
+        return UpscalePlan::ArtCnnUltra;
+    }
+
     // Budget guard: 2x intermediate > 2560x1440 (e.g., 1600x900 -> 3200x1800) uses Lite CNN tier
     const bool exceedsFull2xBudget = (srcW * 2 > 2560) || (srcH * 2 > 1440);
     if (mode == UpscaleMode::Neural2x) {

@@ -120,16 +120,16 @@ bool UpscalePipeline::Initialize(D3D12Context& ctx,
 
     // Shared compute root signature:
     // [0] 12 root 32-bit constants (b0)
-    // [1] Descriptor table: t0, t1 (2 SRVs)
-    // [2] Descriptor table: u0 (1 UAV)
+    // [1] Descriptor table: t0..t3 (4 SRVs)
+    // [2] Descriptor table: u0..u1 (2 UAVs)
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvRange.NumDescriptors = 2;
+    srvRange.NumDescriptors = 4;
     srvRange.BaseShaderRegister = 0;
 
     D3D12_DESCRIPTOR_RANGE uavRange{};
     uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-    uavRange.NumDescriptors = 1;
+    uavRange.NumDescriptors = 2;
     uavRange.BaseShaderRegister = 0;
 
     D3D12_ROOT_PARAMETER params[3]{};
@@ -181,6 +181,20 @@ bool UpscalePipeline::Initialize(D3D12Context& ctx,
     if (!buildPso("preclean.cso", psoPreclean_)) return false;
     if (!buildPso("cnn_2x.cso", psoCnn2x_)) return false;
     if (!buildPso("downscale_cas.cso", psoDownscaleCas_)) return false;
+    if (!buildPso("artcnn_merge.cso", psoArtCnnMerge_)) return false;
+
+    for (int p = 0; p < 7; ++p) {
+        std::string fname = "fsrcnnx_p" + std::to_string(p) + ".cso";
+        if (!buildPso(fname.c_str(), psoFsrcnnx_[p])) return false;
+    }
+
+    const char* prefixes[2] = { "artcnn_real", "artcnn_styl" };
+    for (int prof = 0; prof < 2; ++prof) {
+        for (int p = 0; p < 7; ++p) {
+            std::string fname = std::string(prefixes[prof]) + "_p" + std::to_string(p) + ".cso";
+            if (!buildPso(fname.c_str(), psoArtCnn_[prof][p])) return false;
+        }
+    }
 
     const char* weightFiles[4] = {
         "realistic3d_full.xnw",
@@ -204,9 +218,23 @@ bool UpscalePipeline::Initialize(D3D12Context& ctx,
 }
 
 void UpscalePipeline::Shutdown() {
+    for (int i = 0; i < 2; ++i) {
+        texFsFeat_[i].Reset();
+        texFsPing_[i].Reset();
+        texFsPong_[i].Reset();
+    }
+    texArtLuma4_.Reset();
+    texArtPong_.Reset();
+    texArtPing_.Reset();
+    texArtConv0_.Reset();
     texUpscaled2x_.Reset();
     texPreclean_.Reset();
     for (auto& w : weightBuffers_) w.Reset();
+    for (auto& p : psoFsrcnnx_) p.Reset();
+    for (auto& arr : psoArtCnn_) {
+        for (auto& p : arr) p.Reset();
+    }
+    psoArtCnnMerge_.Reset();
     psoDownscaleCas_.Reset();
     psoCnn2x_.Reset();
     psoPreclean_.Reset();
@@ -220,6 +248,15 @@ bool UpscalePipeline::EnsureIntermediateTextures(uint32_t srcW, uint32_t srcH, U
     }
 
     ctx_->WaitForGpu();
+    for (int i = 0; i < 2; ++i) {
+        texFsFeat_[i].Reset();
+        texFsPing_[i].Reset();
+        texFsPong_[i].Reset();
+    }
+    texArtLuma4_.Reset();
+    texArtPong_.Reset();
+    texArtPing_.Reset();
+    texArtConv0_.Reset();
     texPreclean_.Reset();
     texUpscaled2x_.Reset();
     cachedSrcW_ = srcW;
@@ -230,7 +267,7 @@ bool UpscalePipeline::EnsureIntermediateTextures(uint32_t srcW, uint32_t srcH, U
         return true;
     }
 
-    auto createTex = [&](uint32_t w, uint32_t h, Microsoft::WRL::ComPtr<ID3D12Resource>& outTex) -> bool {
+    auto createTex = [&](uint32_t w, uint32_t h, DXGI_FORMAT fmt, Microsoft::WRL::ComPtr<ID3D12Resource>& outTex) -> bool {
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{};
@@ -239,7 +276,7 @@ bool UpscalePipeline::EnsureIntermediateTextures(uint32_t srcW, uint32_t srcH, U
         desc.Height = h;
         desc.DepthOrArraySize = 1;
         desc.MipLevels = 1;
-        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.Format = fmt;
         desc.SampleDesc.Count = 1;
         desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         return SUCCEEDED(ctx_->Device()->CreateCommittedResource(
@@ -247,9 +284,31 @@ bool UpscalePipeline::EnsureIntermediateTextures(uint32_t srcW, uint32_t srcH, U
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&outTex)));
     };
 
-    if (!createTex(srcW, srcH, texPreclean_)) return false;
-    if (plan == UpscalePlan::Neural2xFull || plan == UpscalePlan::Neural2xLite) {
-        if (!createTex(srcW * 2, srcH * 2, texUpscaled2x_)) return false;
+    if (plan == UpscalePlan::Neural2xFull) {
+        // Real pretrained FSRCNNX 8-0-4-1 (60 FPS): 6x (W x H RGBA16F) + 4ch sub-pixel luma + 2x RGB
+        for (int i = 0; i < 2; ++i) {
+            if (!createTex(srcW, srcH, DXGI_FORMAT_R16G16B16A16_FLOAT, texFsFeat_[i])) return false;
+            if (!createTex(srcW, srcH, DXGI_FORMAT_R16G16B16A16_FLOAT, texFsPing_[i])) return false;
+            if (!createTex(srcW, srcH, DXGI_FORMAT_R16G16B16A16_FLOAT, texFsPong_[i])) return false;
+        }
+        if (!createTex(srcW, srcH, DXGI_FORMAT_R16G16B16A16_FLOAT, texArtLuma4_)) return false;
+        if (!createTex(srcW * 2, srcH * 2, DXGI_FORMAT_R8G8B8A8_UNORM, texUpscaled2x_)) return false;
+        return true;
+    }
+
+    if (plan == UpscalePlan::ArtCnnUltra) {
+        // Real ArtCNN C4F16: signed FP16 feature maps (2*W x 2*H) + 4ch sub-pixel luma (W x H) + 2x RGB output
+        if (!createTex(srcW * 2, srcH * 2, DXGI_FORMAT_R16G16B16A16_FLOAT, texArtConv0_)) return false;
+        if (!createTex(srcW * 2, srcH * 2, DXGI_FORMAT_R16G16B16A16_FLOAT, texArtPing_)) return false;
+        if (!createTex(srcW * 2, srcH * 2, DXGI_FORMAT_R16G16B16A16_FLOAT, texArtPong_)) return false;
+        if (!createTex(srcW, srcH, DXGI_FORMAT_R16G16B16A16_FLOAT, texArtLuma4_)) return false;
+        if (!createTex(srcW * 2, srcH * 2, DXGI_FORMAT_R8G8B8A8_UNORM, texUpscaled2x_)) return false;
+        return true;
+    }
+
+    if (!createTex(srcW, srcH, DXGI_FORMAT_R8G8B8A8_UNORM, texPreclean_)) return false;
+    if (plan == UpscalePlan::Neural2xLite) {
+        if (!createTex(srcW * 2, srcH * 2, DXGI_FORMAT_R8G8B8A8_UNORM, texUpscaled2x_)) return false;
     }
     return true;
 }
@@ -292,64 +351,220 @@ bool UpscalePipeline::Execute(ID3D12GraphicsCommandList* cmd,
     uint32_t downscaleSrcW = srcW;
     uint32_t downscaleSrcH = srcH;
 
-    if (plan != UpscalePlan::Bypass) {
-        // Pass 1: Pre-clean
-        CreateTexture2DSrv(dev, srcTex, ctx_->CpuHandle(0));
-        CreateTexture2DUav(dev, texPreclean_.Get(), ctx_->CpuHandle(2));
+    if (plan == UpscalePlan::Neural2xFull) {
+        // Real pretrained FSRCNNX 8-0-4-1 (60 FPS real-time neural SR)
+        cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
 
-        PassConstants pc{};
-        pc.srcW = srcW;
-        pc.srcH = srcH;
-        pc.dstW = srcW;
-        pc.dstH = srcH;
-        pc.sharpness = cfg.sharpness;
+        const uint32_t gx12 = (srcW + 11) / 12;
+        const uint32_t gy16 = (srcH + 15) / 16;
 
-        cmd->SetPipelineState(psoPreclean_.Get());
-        cmd->SetComputeRoot32BitConstants(0, sizeof(PassConstants) / 4, &pc, 0);
-        cmd->SetComputeRootDescriptorTable(1, ctx_->GpuHandle(0));
-        cmd->SetComputeRootDescriptorTable(2, ctx_->GpuHandle(2));
-        cmd->Dispatch((srcW + 7) / 8, (srcH + 7) / 8, 1);
+        PassConstants pcFs{};
+        pcFs.srcW = srcW;
+        pcFs.srcH = srcH;
+        pcFs.dstW = srcW * 2;
+        pcFs.dstH = srcH * 2;
+        pcFs.sharpness = cfg.sharpness;
 
-        Transition(cmd, texPreclean_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        downscaleSrc = texPreclean_.Get();
-    }
-    cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        uint32_t descSlot = 12; // 6 slots per pass (4 SRVs + 2 UAVs) * 8 passes = 48 slots (< 128)
+        auto dispatchFs = [&](ID3D12PipelineState* pso,
+                              ID3D12Resource* s0, ID3D12Resource* s1, ID3D12Resource* s2, ID3D12Resource* s3,
+                              ID3D12Resource* u0, ID3D12Resource* u1,
+                              uint32_t gx, uint32_t gy) {
+            if (s0) CreateTexture2DSrv(dev, s0, ctx_->CpuHandle(descSlot + 0));
+            if (s1) CreateTexture2DSrv(dev, s1, ctx_->CpuHandle(descSlot + 1));
+            if (s2) CreateTexture2DSrv(dev, s2, ctx_->CpuHandle(descSlot + 2));
+            if (s3) CreateTexture2DSrv(dev, s3, ctx_->CpuHandle(descSlot + 3));
+            if (u0) CreateTexture2DUav(dev, u0, ctx_->CpuHandle(descSlot + 4));
+            if (u1) CreateTexture2DUav(dev, u1, ctx_->CpuHandle(descSlot + 5));
+            cmd->SetPipelineState(pso);
+            cmd->SetComputeRoot32BitConstants(0, sizeof(PassConstants) / 4, &pcFs, 0);
+            cmd->SetComputeRootDescriptorTable(1, ctx_->GpuHandle(descSlot));
+            cmd->SetComputeRootDescriptorTable(2, ctx_->GpuHandle(descSlot + 4));
+            cmd->Dispatch(gx, gy, 1);
+            descSlot += 6;
+        };
 
-    if (plan == UpscalePlan::Neural2xFull || plan == UpscalePlan::Neural2xLite) {
-        const uint32_t profileIdx = (cfg.profile == UpscaleProfile::Stylized) ? 1u : 0u;
-        const uint32_t tierIdx = (plan == UpscalePlan::Neural2xLite) ? 1u : 0u;
-        const uint32_t slot = profileIdx * 2 + tierIdx;
-        auto* wBuf = weightBuffers_[slot].Get();
-        const uint32_t elemCount = static_cast<uint32_t>(wBuf->GetDesc().Width / sizeof(uint16_t));
+        auto transPair = [&](Microsoft::WRL::ComPtr<ID3D12Resource> pair[2], D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+            Transition(cmd, pair[0].Get(), before, after);
+            Transition(cmd, pair[1].Get(), before, after);
+        };
 
-        CreateTexture2DSrv(dev, texPreclean_.Get(), ctx_->CpuHandle(3));
-        CreateStructuredBufferSrv(dev, wBuf, elemCount, ctx_->CpuHandle(4));
-        CreateTexture2DUav(dev, texUpscaled2x_.Get(), ctx_->CpuHandle(5));
+        // Pass 0: srcTex -> texFsFeat_[0,1]
+        dispatchFs(psoFsrcnnx_[0].Get(), srcTex, nullptr, nullptr, nullptr, texFsFeat_[0].Get(), texFsFeat_[1].Get(), gx12, gy16);
+        transPair(texFsFeat_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-        PassConstants pc{};
-        pc.srcW = srcW;
-        pc.srcH = srcH;
-        pc.dstW = srcW * 2;
-        pc.dstH = srcH * 2;
-        pc.param0 = weightChannels_[slot];
-        pc.sharpness = cfg.sharpness;
+        // Pass 1: texFsFeat_ -> texFsPing_ (MODEL21/22)
+        dispatchFs(psoFsrcnnx_[1].Get(), texFsFeat_[0].Get(), texFsFeat_[1].Get(), nullptr, nullptr, texFsPing_[0].Get(), texFsPing_[1].Get(), gx12, gy16);
+        transPair(texFsPing_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-        cmd->SetPipelineState(psoCnn2x_.Get());
-        cmd->SetComputeRoot32BitConstants(0, sizeof(PassConstants) / 4, &pc, 0);
-        cmd->SetComputeRootDescriptorTable(1, ctx_->GpuHandle(3));
-        cmd->SetComputeRootDescriptorTable(2, ctx_->GpuHandle(5));
-        cmd->Dispatch((srcW + 7) / 8, (srcH + 7) / 8, 1);
+        // Pass 2: texFsPing_ -> texFsPong_ (MODEL1/2)
+        dispatchFs(psoFsrcnnx_[2].Get(), texFsPing_[0].Get(), texFsPing_[1].Get(), nullptr, nullptr, texFsPong_[0].Get(), texFsPong_[1].Get(), gx12, gy16);
+        transPair(texFsPing_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transPair(texFsPong_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
+        // Pass 3: texFsPong_ -> texFsPing_ (MODEL21/22)
+        dispatchFs(psoFsrcnnx_[3].Get(), texFsPong_[0].Get(), texFsPong_[1].Get(), nullptr, nullptr, texFsPing_[0].Get(), texFsPing_[1].Get(), gx12, gy16);
+        transPair(texFsPong_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transPair(texFsPing_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 4: texFsPing_ -> texFsPong_ (MODEL1/2)
+        dispatchFs(psoFsrcnnx_[4].Get(), texFsPing_[0].Get(), texFsPing_[1].Get(), nullptr, nullptr, texFsPong_[0].Get(), texFsPong_[1].Get(), gx12, gy16);
+        transPair(texFsPing_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transPair(texFsPong_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 5: 1x1 sub-band residuals (texFsPong_ + texFsFeat_ -> texFsPing_ = RES1/2)
+        dispatchFs(psoFsrcnnx_[5].Get(), texFsPong_[0].Get(), texFsPong_[1].Get(), texFsFeat_[0].Get(), texFsFeat_[1].Get(),
+                   texFsPing_[0].Get(), texFsPing_[1].Get(), (srcW + 7) / 8, (srcH + 7) / 8);
+        transPair(texFsPong_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transPair(texFsFeat_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transPair(texFsPing_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 6: 3x3 sub-pixel conv (texFsPing_ -> texArtLuma4_)
+        dispatchFs(psoFsrcnnx_[6].Get(), texFsPing_[0].Get(), texFsPing_[1].Get(), nullptr, nullptr, texArtLuma4_.Get(), nullptr, gx12, gy16);
+        transPair(texFsPing_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(cmd, texArtLuma4_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 7: Depth-to-space 2x luma + BT.709 chroma merge -> texUpscaled2x_
+        dispatchFs(psoArtCnnMerge_.Get(), srcTex, texArtLuma4_.Get(), nullptr, nullptr, texUpscaled2x_.Get(), nullptr, (srcW * 2 + 7) / 8, (srcH * 2 + 7) / 8);
+        Transition(cmd, texArtLuma4_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Transition(cmd, texUpscaled2x_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
         downscaleSrc = texUpscaled2x_.Get();
         downscaleSrcW = srcW * 2;
         downscaleSrcH = srcH * 2;
+        cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
+    } else if (plan == UpscalePlan::ArtCnnUltra) {
+        // Real pretrained 6-layer ArtCNN C4F16 (Realistic3D) or ArtCNN C4F16_DS (Stylized)
+        cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+
+        const uint32_t prof = (cfg.profile == UpscaleProfile::Stylized) ? 1u : 0u;
+        const uint32_t gx12 = (srcW + 11) / 12;
+        const uint32_t gy16 = (srcH + 15) / 16;
+
+        PassConstants pcArt{};
+        pcArt.srcW = srcW;
+        pcArt.srcH = srcH;
+        pcArt.dstW = srcW * 2;
+        pcArt.dstH = srcH * 2;
+        pcArt.sharpness = cfg.sharpness;
+
+        uint32_t descSlot = 12; // 6 slots per pass (4 SRVs + 2 UAVs)
+        auto dispatchArt = [&](ID3D12PipelineState* pso, ID3D12Resource* in0, ID3D12Resource* in1, ID3D12Resource* outTex, uint32_t gx, uint32_t gy) {
+            CreateTexture2DSrv(dev, in0, ctx_->CpuHandle(descSlot + 0));
+            if (in1) {
+                CreateTexture2DSrv(dev, in1, ctx_->CpuHandle(descSlot + 1));
+            }
+            CreateTexture2DUav(dev, outTex, ctx_->CpuHandle(descSlot + 4));
+            cmd->SetPipelineState(pso);
+            cmd->SetComputeRoot32BitConstants(0, sizeof(PassConstants) / 4, &pcArt, 0);
+            cmd->SetComputeRootDescriptorTable(1, ctx_->GpuHandle(descSlot));
+            cmd->SetComputeRootDescriptorTable(2, ctx_->GpuHandle(descSlot + 4));
+            cmd->Dispatch(gx, gy, 1);
+            descSlot += 6;
+        };
+
+        // Pass 0: srcTex -> texArtConv0_
+        dispatchArt(psoArtCnn_[prof][0].Get(), srcTex, nullptr, texArtConv0_.Get(), gx12, gy16);
+        Transition(cmd, texArtConv0_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 1: texArtConv0_ -> texArtPing_
+        dispatchArt(psoArtCnn_[prof][1].Get(), texArtConv0_.Get(), nullptr, texArtPing_.Get(), gx12, gy16);
+        Transition(cmd, texArtPing_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 2: texArtPing_ -> texArtPong_
+        dispatchArt(psoArtCnn_[prof][2].Get(), texArtPing_.Get(), nullptr, texArtPong_.Get(), gx12, gy16);
+        Transition(cmd, texArtPing_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(cmd, texArtPong_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 3: texArtPong_ -> texArtPing_
+        dispatchArt(psoArtCnn_[prof][3].Get(), texArtPong_.Get(), nullptr, texArtPing_.Get(), gx12, gy16);
+        Transition(cmd, texArtPong_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(cmd, texArtPing_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 4: texArtPing_ -> texArtPong_
+        dispatchArt(psoArtCnn_[prof][4].Get(), texArtPing_.Get(), nullptr, texArtPong_.Get(), gx12, gy16);
+        Transition(cmd, texArtPing_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(cmd, texArtPong_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 5: texArtPong_ -> texArtPing_ (conv2d_5)
+        dispatchArt(psoArtCnn_[prof][5].Get(), texArtPong_.Get(), nullptr, texArtPing_.Get(), gx12, gy16);
+        Transition(cmd, texArtPong_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(cmd, texArtPing_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 6: texArtPing_ (conv2d_5) + texArtConv0_ (skip) -> texArtLuma4_ (W x H)
+        dispatchArt(psoArtCnn_[prof][6].Get(), texArtPing_.Get(), texArtConv0_.Get(), texArtLuma4_.Get(), gx12, gy16);
+        Transition(cmd, texArtPing_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(cmd, texArtConv0_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(cmd, texArtLuma4_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        // Pass 7: Depth-to-space 2x luma + BT.709 chroma merge -> texUpscaled2x_ (2*W x 2*H)
+        dispatchArt(psoArtCnnMerge_.Get(), srcTex, texArtLuma4_.Get(), texUpscaled2x_.Get(), (srcW * 2 + 7) / 8, (srcH * 2 + 7) / 8);
+        Transition(cmd, texArtLuma4_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(cmd, texUpscaled2x_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        downscaleSrc = texUpscaled2x_.Get();
+        downscaleSrcW = srcW * 2;
+        downscaleSrcH = srcH * 2;
+        cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
+    } else {
+        if (plan != UpscalePlan::Bypass) {
+            // Pass 1: Pre-clean
+            CreateTexture2DSrv(dev, srcTex, ctx_->CpuHandle(0));
+            CreateTexture2DUav(dev, texPreclean_.Get(), ctx_->CpuHandle(2));
+
+            PassConstants pc{};
+            pc.srcW = srcW;
+            pc.srcH = srcH;
+            pc.dstW = srcW;
+            pc.dstH = srcH;
+            pc.sharpness = cfg.sharpness;
+
+            cmd->SetPipelineState(psoPreclean_.Get());
+            cmd->SetComputeRoot32BitConstants(0, sizeof(PassConstants) / 4, &pc, 0);
+            cmd->SetComputeRootDescriptorTable(1, ctx_->GpuHandle(0));
+            cmd->SetComputeRootDescriptorTable(2, ctx_->GpuHandle(2));
+            cmd->Dispatch((srcW + 7) / 8, (srcH + 7) / 8, 1);
+
+            Transition(cmd, texPreclean_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            downscaleSrc = texPreclean_.Get();
+        }
+        cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+
+        if (plan == UpscalePlan::Neural2xLite) {
+            const uint32_t profileIdx = (cfg.profile == UpscaleProfile::Stylized) ? 1u : 0u;
+            const uint32_t slot = profileIdx * 2 + 1u;
+            auto* wBuf = weightBuffers_[slot].Get();
+            const uint32_t elemCount = static_cast<uint32_t>(wBuf->GetDesc().Width / sizeof(uint16_t));
+
+            CreateTexture2DSrv(dev, texPreclean_.Get(), ctx_->CpuHandle(3));
+            CreateStructuredBufferSrv(dev, wBuf, elemCount, ctx_->CpuHandle(4));
+            CreateTexture2DUav(dev, texUpscaled2x_.Get(), ctx_->CpuHandle(5));
+
+            PassConstants pc{};
+            pc.srcW = srcW;
+            pc.srcH = srcH;
+            pc.dstW = srcW * 2;
+            pc.dstH = srcH * 2;
+            pc.param0 = weightChannels_[slot];
+            pc.sharpness = cfg.sharpness;
+
+            cmd->SetPipelineState(psoCnn2x_.Get());
+            cmd->SetComputeRoot32BitConstants(0, sizeof(PassConstants) / 4, &pc, 0);
+            cmd->SetComputeRootDescriptorTable(1, ctx_->GpuHandle(3));
+            cmd->SetComputeRootDescriptorTable(2, ctx_->GpuHandle(5));
+            cmd->Dispatch((srcW + 7) / 8, (srcH + 7) / 8, 1);
+
+            Transition(cmd, texUpscaled2x_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            downscaleSrc = texUpscaled2x_.Get();
+            downscaleSrcW = srcW * 2;
+            downscaleSrcH = srcH * 2;
+        }
+        cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
     }
-    cmd->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
 
     // Pass 3: Downscale + Anti-Ringing CAS + Pillarbox/Letterbox (or Bypass)
     CreateTexture2DSrv(dev, downscaleSrc, ctx_->CpuHandle(6));
-    CreateTexture2DUav(dev, dstTex, ctx_->CpuHandle(8));
+    CreateTexture2DUav(dev, dstTex, ctx_->CpuHandle(10));
 
     PassConstants pc3{};
     pc3.srcW = downscaleSrcW;
@@ -367,14 +582,14 @@ bool UpscalePipeline::Execute(ID3D12GraphicsCommandList* cmd,
     cmd->SetPipelineState(psoDownscaleCas_.Get());
     cmd->SetComputeRoot32BitConstants(0, sizeof(PassConstants) / 4, &pc3, 0);
     cmd->SetComputeRootDescriptorTable(1, ctx_->GpuHandle(6));
-    cmd->SetComputeRootDescriptorTable(2, ctx_->GpuHandle(8));
+    cmd->SetComputeRootDescriptorTable(2, ctx_->GpuHandle(10));
     cmd->Dispatch((dstW + 7) / 8, (dstH + 7) / 8, 1);
 
     // Restore intermediate textures back to UAV for next frame
-    if (plan != UpscalePlan::Bypass) {
+    if (plan == UpscalePlan::Direct1x || plan == UpscalePlan::Neural2xLite) {
         Transition(cmd, texPreclean_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
-    if (plan == UpscalePlan::Neural2xFull || plan == UpscalePlan::Neural2xLite) {
+    if (plan == UpscalePlan::Neural2xFull || plan == UpscalePlan::ArtCnnUltra || plan == UpscalePlan::Neural2xLite) {
         Transition(cmd, texUpscaled2x_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
 
@@ -394,7 +609,9 @@ void UpscalePipeline::ResolveTimings() {
         lastTimings_.precleanMs = (lastExecutedPlan_ == UpscalePlan::Bypass)
             ? 0.0f
             : static_cast<float>((ts[1] - ts[0]) * invFreqMs);
-        lastTimings_.cnnMs = (lastExecutedPlan_ == UpscalePlan::Neural2xFull || lastExecutedPlan_ == UpscalePlan::Neural2xLite)
+        lastTimings_.cnnMs = (lastExecutedPlan_ == UpscalePlan::Neural2xFull ||
+                              lastExecutedPlan_ == UpscalePlan::ArtCnnUltra ||
+                              lastExecutedPlan_ == UpscalePlan::Neural2xLite)
             ? static_cast<float>((ts[2] - ts[1]) * invFreqMs)
             : 0.0f;
         lastTimings_.downscaleCasMs = static_cast<float>((ts[3] - ts[2]) * invFreqMs);

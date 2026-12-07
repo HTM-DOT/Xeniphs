@@ -13,6 +13,7 @@ enum class UpscaleMode : uint32_t {
     Neural2x = 1,
     Direct1x = 2,
     Off = 3,
+    ArtCnnUltra = 4,
 };
 
 enum class UpscalePlan : uint32_t {
@@ -20,6 +21,7 @@ enum class UpscalePlan : uint32_t {
     Neural2xFull = 1,
     Neural2xLite = 2,
     Direct1x = 3,
+    ArtCnnUltra = 4,
 };
 
 struct RectU32 {

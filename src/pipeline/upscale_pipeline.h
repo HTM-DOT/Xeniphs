@@ -48,6 +48,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoPreclean_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoCnn2x_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDownscaleCas_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> psoArtCnnMerge_;
+    // Real pretrained FSRCNNX 8-0-4-1 (60 FPS neural SR, 7 fused passes)
+    std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 7> psoFsrcnnx_;
+    // Real pretrained ArtCNN C4F16 (profile 0) & ArtCNN C4F16_DS (profile 1), 7 passes each
+    std::array<std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 7>, 2> psoArtCnn_;
 
     // 4 weight slots: [profile * 2 + (isLite ? 1 : 0)]
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 4> weightBuffers_;
@@ -55,6 +60,15 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D12Resource> texPreclean_;
     Microsoft::WRL::ComPtr<ID3D12Resource> texUpscaled2x_;
+    // FSRCNNX 8-ch FP16 feature buffers (W x H each: Feat0/1, Ping0/1, Pong0/1)
+    Microsoft::WRL::ComPtr<ID3D12Resource> texFsFeat_[2];
+    Microsoft::WRL::ComPtr<ID3D12Resource> texFsPing_[2];
+    Microsoft::WRL::ComPtr<ID3D12Resource> texFsPong_[2];
+    // ArtCNN C4F16 intermediate FP16 feature buffers (2*W x 2*H tiled 16ch + W x H 4ch sub-pixel luma)
+    Microsoft::WRL::ComPtr<ID3D12Resource> texArtConv0_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> texArtPing_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> texArtPong_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> texArtLuma4_;
     uint32_t cachedSrcW_ = 0;
     uint32_t cachedSrcH_ = 0;
     UpscalePlan cachedPlan_ = UpscalePlan::Bypass;

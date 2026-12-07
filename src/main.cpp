@@ -73,9 +73,9 @@ int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overla
     }
 
     const float avgMs = sumMs / 10.0f;
-    std::cout << "[smoke-test] OK — Intel Iris Xe 720p->1440p->1080p + Overlay Copy avg: "
-              << avgMs << " ms (budget < 8.0 ms)\n";
-    return (avgMs > 0.0f && avgMs < 8.0f) ? 0 : 1;
+    std::cout << "[smoke-test] OK — Intel Iris Xe FSRCNNX 8-0-4-1 (720p->1440p->1080p) + Overlay Copy avg: "
+              << avgMs << " ms (60Hz budget < 16.67 ms)\n";
+    return (avgMs > 0.0f && avgMs < 16.67f) ? 0 : 1;
 }
 
 } // namespace

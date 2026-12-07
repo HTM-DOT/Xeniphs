@@ -23,12 +23,35 @@ set(XENIPHS_SHADERS
     preclean
     cnn_2x
     downscale_cas
+    artcnn_merge
+    fsrcnnx/fsrcnnx_p0
+    fsrcnnx/fsrcnnx_p1
+    fsrcnnx/fsrcnnx_p2
+    fsrcnnx/fsrcnnx_p3
+    fsrcnnx/fsrcnnx_p4
+    fsrcnnx/fsrcnnx_p5
+    fsrcnnx/fsrcnnx_p6
+    artcnn/artcnn_real_p0
+    artcnn/artcnn_real_p1
+    artcnn/artcnn_real_p2
+    artcnn/artcnn_real_p3
+    artcnn/artcnn_real_p4
+    artcnn/artcnn_real_p5
+    artcnn/artcnn_real_p6
+    artcnn/artcnn_styl_p0
+    artcnn/artcnn_styl_p1
+    artcnn/artcnn_styl_p2
+    artcnn/artcnn_styl_p3
+    artcnn/artcnn_styl_p4
+    artcnn/artcnn_styl_p5
+    artcnn/artcnn_styl_p6
 )
 
 set(XENIPHS_COMPILED_SHADERS)
 foreach(SHADER_NAME ${XENIPHS_SHADERS})
+    get_filename_component(SHADER_BASE "${SHADER_NAME}" NAME)
     set(HLSL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER_NAME}.hlsl")
-    set(CSO_OUT "${XENIPHS_SHADER_OUT_DIR}/${SHADER_NAME}.cso")
+    set(CSO_OUT "${XENIPHS_SHADER_OUT_DIR}/${SHADER_BASE}.cso")
     add_custom_command(
         OUTPUT "${CSO_OUT}"
         COMMAND "${DXC_EXECUTABLE}" -T cs_6_2 -E main -enable-16bit-types -O3 -Fo "${CSO_OUT}" "${HLSL_SRC}"
