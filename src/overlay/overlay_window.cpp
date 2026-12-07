@@ -69,6 +69,7 @@ bool OverlayWindow::Initialize(D3D12Context& ctx, HINSTANCE hInst, std::string& 
     scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     scDesc.Scaling = DXGI_SCALING_STRETCH;
     scDesc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    scDesc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
     Microsoft::WRL::ComPtr<IDXGISwapChain1> sc1;
     if (FAILED(factory->CreateSwapChainForHwnd(ctx.Queue(), hwnd_, &scDesc, nullptr, nullptr, &sc1))) {
@@ -84,6 +85,9 @@ bool OverlayWindow::Initialize(D3D12Context& ctx, HINSTANCE hInst, std::string& 
         Shutdown();
         return false;
     }
+
+    swapChain_->SetMaximumFrameLatency(1);
+    frameLatencyWaitable_ = swapChain_->GetFrameLatencyWaitableObject();
 
     for (uint32_t i = 0; i < kBufferCount; ++i) {
         if (FAILED(swapChain_->GetBuffer(i, IID_PPV_ARGS(&backBuffers_[i])))) {
@@ -174,9 +178,41 @@ ID3D12Resource* OverlayWindow::CurrentBackBuffer() const {
 }
 
 void OverlayWindow::Present(bool vsync) {
-    if (swapChain_) {
-        swapChain_->Present(vsync ? 1 : 0, 0);
+    if (!swapChain_) return;
+    swapChain_->Present(vsync ? 1 : 0, 0);
+
+    DXGI_FRAME_STATISTICS stats{};
+    if (FAILED(swapChain_->GetFrameStatistics(&stats))) return; // not available until the first displayed frames
+    if (!runStartValid_) {
+        runStart_ = stats;
+        runStartValid_ = true;
     }
+    runLast_ = stats;
+    const ULONGLONG now = GetTickCount64();
+    if (statsWindowStartMs_ == 0) {
+        statsWindowStart_ = stats;
+        statsWindowStartMs_ = now;
+        return;
+    }
+    if (now - statsWindowStartMs_ >= 1000) {
+        const int64_t vblanks = static_cast<int64_t>(stats.SyncRefreshCount) - statsWindowStart_.SyncRefreshCount;
+        const int64_t presents = static_cast<int64_t>(stats.PresentCount) - statsWindowStart_.PresentCount;
+        missedLastSecond_ = static_cast<uint32_t>(vblanks > presents ? vblanks - presents : 0);
+        statsWindowStart_ = stats;
+        statsWindowStartMs_ = now;
+    }
+}
+
+int64_t OverlayWindow::MissedVblanksSinceReset() const {
+    if (!runStartValid_) return 0;
+    const int64_t vblanks = static_cast<int64_t>(runLast_.SyncRefreshCount) - runStart_.SyncRefreshCount;
+    const int64_t presents = static_cast<int64_t>(runLast_.PresentCount) - runStart_.PresentCount;
+    return vblanks - presents;
+}
+
+bool OverlayWindow::WaitForNextFrame(DWORD timeoutMs) {
+    if (!frameLatencyWaitable_) return false;
+    return WaitForSingleObjectEx(frameLatencyWaitable_, timeoutMs, TRUE) == WAIT_OBJECT_0;
 }
 
 void OverlayWindow::Shutdown() {
@@ -189,6 +225,12 @@ void OverlayWindow::Shutdown() {
         bb.Reset();
     }
     swapChain_.Reset();
+    if (frameLatencyWaitable_) {
+        CloseHandle(frameLatencyWaitable_);
+        frameLatencyWaitable_ = nullptr;
+    }
+    statsWindowStartMs_ = 0;
+    missedLastSecond_ = 0;
     if (hwnd_) {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;

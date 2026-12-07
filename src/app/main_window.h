@@ -1,4 +1,5 @@
 #pragma once
+#include "pipeline/upscale_pipeline.h"
 #include "core/config.h"
 #include <functional>
 #include <string>
@@ -25,7 +26,8 @@ public:
     void Shutdown();
 
     void SetScalingState(bool active, const std::wstring& statusLine);
-    void UpdateLiveMetrics(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH, float gpuMs, const std::wstring& modelName);
+    void UpdateLiveMetrics(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH, const PipelineTimings& timings,
+                           uint32_t missedVblanksPerSec, const std::wstring& modelName);
     void StartCountdown();
     void CancelCountdown();
     bool IsCountingDown() const { return countdownSeconds_ > 0; }

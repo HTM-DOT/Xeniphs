@@ -27,6 +27,13 @@ public:
     uint32_t Width() const { return width_; }
     uint32_t Height() const { return height_; }
     void Present(bool vsync = true);
+    // Blocks until the swap chain can take a new frame (max frame latency 1), i.e. just after vblank.
+    bool WaitForNextFrame(DWORD timeoutMs);
+    // Vblanks without a new present in the last completed 1-second window.
+    uint32_t MissedVblanksLastSecond() const { return missedLastSecond_; }
+    // Missed vblanks over the whole span since ResetMissedVblanks() (no per-window rounding).
+    void ResetMissedVblanks() { runStartValid_ = false; }
+    int64_t MissedVblanksSinceReset() const;
     void Shutdown();
 
 private:
@@ -38,6 +45,13 @@ private:
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     bool visible_ = false;
+    HANDLE frameLatencyWaitable_ = nullptr;
+    DXGI_FRAME_STATISTICS statsWindowStart_{};
+    ULONGLONG statsWindowStartMs_ = 0;
+    uint32_t missedLastSecond_ = 0;
+    DXGI_FRAME_STATISTICS runStart_{};
+    DXGI_FRAME_STATISTICS runLast_{};
+    bool runStartValid_ = false;
 };
 
 } // namespace xeniphs

@@ -18,7 +18,11 @@ XN_TEST(MainWindow_CreatesControlsUpdatesConfigAndCountdown) {
     XN_EXPECT(!win.IsCountingDown());
 
     win.SetScalingState(true, L"ATIVO");
-    win.UpdateLiveMetrics(1280, 720, 1920, 1080, 7.15f, L"FSRCNNX 8-0-4-1");
+    PipelineTimings t{};
+    t.totalMs = 5.5f;
+    t.preAaMs = 0.5f;
+    t.upscaleMs = 1.5f;
+    win.UpdateLiveMetrics(1280, 720, 1920, 1080, t, 0u, L"Híbrido v2");
     win.SetScalingState(false, L"Pronto");
 
     win.Shutdown();

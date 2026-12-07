@@ -100,6 +100,7 @@ add_executable(xeniphs_tests
     tests/test_overlay.cpp
     tests/test_hotkey_tray.cpp
     tests/test_main_window.cpp
+    tests/test_frame_pacer.cpp
 )
 target_compile_definitions(xeniphs_tests PRIVATE
     XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"

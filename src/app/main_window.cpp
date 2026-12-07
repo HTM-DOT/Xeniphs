@@ -64,7 +64,7 @@ bool MainWindow::Initialize(HINSTANCE hInst,
     RegisterClassExW(&wc);
 
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rc{ 0, 0, 460, 470 };
+    RECT rc{ 0, 0, 460, 500 };
     AdjustWindowRect(&rc, style, FALSE);
 
     hwnd_ = CreateWindowExW(
@@ -159,7 +159,7 @@ void MainWindow::CreateControls(HWND hwnd, HINSTANCE hInst) {
 
     // Status & Live Metrics footer
     lblStatus_ = addLabel(L"Status: Pronto — abra o jogo em Janela/Sem Bordas e clique em Escalar.", 24, 392, 412, 22, fontBold_);
-    lblMetrics_ = addLabel(L"Iris Xe: aguardando captura  |  GTX 1650: 0% overhead", 24, 420, 412, 22, fontUi_);
+    lblMetrics_ = addLabel(L"Iris Xe: aguardando captura  |  GTX 1650: 0% overhead", 24, 420, 412, 66, fontUi_);
 }
 
 void MainWindow::Show() {
@@ -224,11 +224,19 @@ void MainWindow::SetScalingState(bool active, const std::wstring& statusLine) {
     }
 }
 
-void MainWindow::UpdateLiveMetrics(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH, float gpuMs, const std::wstring& modelName) {
+void MainWindow::UpdateLiveMetrics(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH,
+                                   const PipelineTimings& t, uint32_t missedVblanksPerSec, const std::wstring& modelName) {
     if (!lblMetrics_) return;
-    wchar_t buf[256];
-    swprintf_s(buf, L"%ux%u -> %ux%u  |  %ls  |  Iris Xe: %.2f ms",
-               srcW, srcH, dstW, dstH, modelName.c_str(), gpuMs);
+    wchar_t buf[384];
+    if (t.preAaMs > 0.0f || t.upscaleMs > 0.0f) {
+        swprintf_s(buf, L"%ux%u -> %ux%u  |  %ls  |  Iris Xe: %.2f ms  |  vblanks perdidos/s: %u\n"
+                        L"PreAA %.2f  Detalhe %.2f  EASU+RCAS %.2f  Fluxo %.2f  Temporal %.2f",
+                   srcW, srcH, dstW, dstH, modelName.c_str(), t.totalMs, missedVblanksPerSec,
+                   t.preAaMs, t.detailMs, t.upscaleMs, t.flowMs, t.temporalMs);
+    } else {
+        swprintf_s(buf, L"%ux%u -> %ux%u  |  %ls  |  Iris Xe: %.2f ms  |  vblanks perdidos/s: %u",
+                   srcW, srcH, dstW, dstH, modelName.c_str(), t.totalMs, missedVblanksPerSec);
+    }
     SetWindowTextW(lblMetrics_, buf);
 }
 
