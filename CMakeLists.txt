@@ -123,3 +123,12 @@ target_compile_definitions(xeniphs_tests PRIVATE
 target_link_libraries(xeniphs_tests PRIVATE xeniphs_core)
 target_include_directories(xeniphs_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 add_test(NAME xeniphs_tests COMMAND xeniphs_tests)
+
+# Headless image upscale for quality comparisons (tools/compare_upscale.py).
+add_executable(xeniphs_upscale_image tools/upscale_image.cpp)
+target_compile_definitions(xeniphs_upscale_image PRIVATE
+    XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    XENIPHS_SHADER_DIR="${XENIPHS_SHADER_OUT_DIR}"
+)
+target_link_libraries(xeniphs_upscale_image PRIVATE xeniphs_core)
+target_include_directories(xeniphs_upscale_image PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
