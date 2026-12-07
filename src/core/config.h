@@ -34,7 +34,8 @@ struct HybridTuning {
     float maxHistoryStatic;
 };
 
-// Max source height for the FSRCNNX 2x low-res tier; 0 disables it. Set from the M0 measurement.
+// Max source height for the FSRCNNX 2x low-res tier; 0 disables it. Set from the M0 measurement:
+// FSRCNNX p0-p6 at 540p = 3.40 ms on Iris Xe > the 3.0 ms that fits the 8.0 ms budget, so disabled.
 inline uint32_t kHybrid2xMaxSrcHeight = 0;
 
 struct RectU32 {
