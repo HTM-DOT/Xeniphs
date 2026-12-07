@@ -24,6 +24,9 @@ set(XENIPHS_SHADERS
     cnn_2x
     downscale_cas
     artcnn_merge
+    pre_aa_mask
+    upscale_easu
+    sharpen_rcas
     fsrcnnx/fsrcnnx_p0
     fsrcnnx/fsrcnnx_p1
     fsrcnnx/fsrcnnx_p2
@@ -55,7 +58,7 @@ foreach(SHADER_NAME ${XENIPHS_SHADERS})
     add_custom_command(
         OUTPUT "${CSO_OUT}"
         COMMAND "${DXC_EXECUTABLE}" -T cs_6_2 -E main -enable-16bit-types -O3 -Fo "${CSO_OUT}" "${HLSL_SRC}"
-        DEPENDS "${HLSL_SRC}"
+        DEPENDS "${HLSL_SRC}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/hybrid_common.hlsli"
         COMMENT "Compiling SM 6.2 FP16 shader ${SHADER_NAME}.hlsl"
         VERBATIM
     )
@@ -69,6 +72,7 @@ add_library(xeniphs_core STATIC
     src/gpu/d3d12_context.cpp
     src/pipeline/weight_loader.cpp
     src/pipeline/upscale_pipeline.cpp
+    src/pipeline/hybrid_stages.cpp
     src/capture/wgc_capture.cpp
     src/overlay/overlay_window.cpp
     src/app/hotkey_tray.cpp
@@ -101,6 +105,7 @@ add_executable(xeniphs_tests
     tests/test_hotkey_tray.cpp
     tests/test_main_window.cpp
     tests/test_frame_pacer.cpp
+    tests/test_hybrid_stages.cpp
 )
 target_compile_definitions(xeniphs_tests PRIVATE
     XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"

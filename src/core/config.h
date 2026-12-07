@@ -26,6 +26,8 @@ enum class UpscalePlan : uint32_t {
     Hybrid2xLowRes = 6,
 };
 
+inline bool IsHybridPlan(UpscalePlan p) { return p == UpscalePlan::Hybrid || p == UpscalePlan::Hybrid2xLowRes; }
+
 // Phase 1b v2 per-profile stage tuning (spec §4).
 struct HybridTuning {
     float edgeThreshold;

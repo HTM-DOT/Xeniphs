@@ -1,6 +1,7 @@
 #pragma once
 #include "core/config.h"
 #include "gpu/d3d12_context.h"
+#include "pipeline/hybrid_stages.h"
 #include "pipeline/weight_loader.h"
 #include <array>
 #include <cstdint>
@@ -56,6 +57,7 @@ public:
     // Call after GPU execution completes to read resolved GPU timestamp timings
     void ResolveTimings();
     PipelineTimings LastTimings() const { return lastTimings_; }
+    const HybridStages& Hybrid() const { return hybrid_; }
 
 private:
     bool EnsureIntermediateTextures(uint32_t srcW, uint32_t srcH, UpscalePlan plan);
@@ -93,6 +95,7 @@ private:
     UpscalePlan lastExecutedPlan_ = UpscalePlan::Bypass;
 
     PipelineTimings lastTimings_{};
+    HybridStages hybrid_;
 };
 
 } // namespace xeniphs

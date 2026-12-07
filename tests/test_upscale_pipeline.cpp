@@ -12,7 +12,7 @@ using namespace xeniphs;
 
 using namespace xeniphs::gpu_test;
 
-XN_TEST(UpscalePipeline_720pTo1080p_RunsUnder8msOnIrisXe) {
+XN_TEST(UpscalePipeline_720pTo1080p_AutoHybrid_RunsUnder8msOnIrisXe) {
     auto sel = SelectGpuAdapter(true);
     XN_EXPECT(sel.adapter != nullptr);
     D3D12Context ctx;
@@ -43,11 +43,10 @@ XN_TEST(UpscalePipeline_720pTo1080p_RunsUnder8msOnIrisXe) {
         }
     }
     const float avgMs = sumMs / 10.0f;
-    std::cout << "  [Iris Xe 720p->1440p->1080p avg] " << avgMs << " ms"
-              << " (preclean=" << pipe.LastTimings().precleanMs
-              << "ms, cnn=" << pipe.LastTimings().cnnMs
-              << "ms, downscale+cas=" << pipe.LastTimings().downscaleCasMs << "ms)\n";
-    XN_EXPECT(avgMs > 0.0f && avgMs < 16.67f);
+    std::cout << "  [Iris Xe 720p->1080p hybrid avg] " << avgMs << " ms"
+              << " (preAA=" << pipe.LastTimings().preAaMs
+              << "ms, upscale=" << pipe.LastTimings().upscaleMs << "ms)\n";
+    XN_EXPECT(avgMs > 0.0f && avgMs < 8.0f);
 
     auto pixels = ReadbackTexture(ctx, dst);
     const size_t mid = (540u * 1920u + 960u) * 4u;
@@ -125,6 +124,7 @@ XN_TEST(UpscalePipeline_1080pBypass_And_Odd900pLite) {
         ctx.ExecuteAndWait();
     }
     {
+        cfg.mode = UpscaleMode::Neural2x; // Auto is hybrid at 900p; keep the legacy Lite tier covered
         auto src900 = CreateTextureWithUpload(ctx, 1600, 900, MakeCheckerPattern(1600, 900));
         auto dst = CreateOutputTexture(ctx, 1920, 1080);
         float sumMs = 0.0f;
@@ -231,7 +231,7 @@ XN_TEST(UpscalePipeline_FsrcnnxAndArtCnn_ReconstructCleanDiagonalEdge) {
         XN_EXPECT(brightVal > 195);
     };
 
-    checkMode(UpscaleMode::Auto, "FSRCNNX");
+    checkMode(UpscaleMode::Neural2x, "FSRCNNX");
     checkMode(UpscaleMode::ArtCnnUltra, "ArtCNN_C4F16");
 
     pipe.Shutdown();

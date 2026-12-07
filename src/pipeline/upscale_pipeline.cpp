@@ -1,9 +1,12 @@
 #include "pipeline/upscale_pipeline.h"
+#include "pipeline/d3d12_util.h"
 #include <cstring>
 #include <fstream>
 #include <vector>
 
 namespace xeniphs {
+
+using namespace d3d12util;
 
 namespace {
 
@@ -21,54 +24,6 @@ struct PassConstants {
     float pad[2];
 };
 static_assert(sizeof(PassConstants) == 48, "PassConstants must be 12 DWORDs");
-
-bool LoadFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& outBytes, std::string& outError) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) {
-        outError = "Failed to open shader bytecode: " + path.string();
-        return false;
-    }
-    const std::streamsize sz = f.tellg();
-    if (sz <= 0) {
-        outError = "Empty shader bytecode: " + path.string();
-        return false;
-    }
-    f.seekg(0, std::ios::beg);
-    outBytes.resize(static_cast<size_t>(sz));
-    if (!f.read(reinterpret_cast<char*>(outBytes.data()), sz)) {
-        outError = "Failed to read shader bytecode: " + path.string();
-        return false;
-    }
-    return true;
-}
-
-void Transition(ID3D12GraphicsCommandList* cmd, ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
-    if (before == after) return;
-    D3D12_RESOURCE_BARRIER b{};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Transition.pResource = res;
-    b.Transition.StateBefore = before;
-    b.Transition.StateAfter = after;
-    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    cmd->ResourceBarrier(1, &b);
-}
-
-void CreateTexture2DSrv(ID3D12Device* dev, ID3D12Resource* res, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
-    D3D12_SHADER_RESOURCE_VIEW_DESC d{};
-    d.Format = res->GetDesc().Format;
-    d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    d.Texture2D.MipLevels = 1;
-    dev->CreateShaderResourceView(res, &d, handle);
-}
-
-void CreateTexture2DUav(ID3D12Device* dev, ID3D12Resource* res, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
-    D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
-    d.Format = res->GetDesc().Format;
-    d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-    d.Texture2D.MipSlice = 0;
-    dev->CreateUnorderedAccessView(res, nullptr, &d, handle);
-}
 
 void CreateStructuredBufferSrv(ID3D12Device* dev, ID3D12Resource* res, uint32_t elemCount, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
@@ -214,10 +169,11 @@ bool UpscalePipeline::Initialize(D3D12Context& ctx,
         }
     }
 
-    return true;
+    return hybrid_.Initialize(ctx, shaderDir, outError);
 }
 
 void UpscalePipeline::Shutdown() {
+    hybrid_.Shutdown();
     for (int i = 0; i < 2; ++i) {
         texFsFeat_[i].Reset();
         texFsPing_[i].Reset();
@@ -263,8 +219,8 @@ bool UpscalePipeline::EnsureIntermediateTextures(uint32_t srcW, uint32_t srcH, U
     cachedSrcH_ = srcH;
     cachedPlan_ = plan;
 
-    if (plan == UpscalePlan::Bypass) {
-        return true;
+    if (plan == UpscalePlan::Bypass || IsHybridPlan(plan)) {
+        return true; // hybrid intermediates live in HybridStages
     }
 
     auto createTex = [&](uint32_t w, uint32_t h, DXGI_FORMAT fmt, Microsoft::WRL::ComPtr<ID3D12Resource>& outTex) -> bool {
@@ -325,16 +281,23 @@ bool UpscalePipeline::Execute(ID3D12GraphicsCommandList* cmd,
         return false;
     }
 
-    UpscalePlan plan = SelectUpscalePlan(srcW, srcH, dstW, dstH, cfg.mode);
-    // shortcut: until HybridStages lands (Task 4), hybrid plans run the legacy FSRCNNX path
-    if (plan == UpscalePlan::Hybrid || plan == UpscalePlan::Hybrid2xLowRes) {
-        plan = SelectUpscalePlan(srcW, srcH, dstW, dstH, UpscaleMode::Neural2x);
-    }
+    const UpscalePlan plan = SelectUpscalePlan(srcW, srcH, dstW, dstH, cfg.mode);
     const RectU32 rect = ComputeContentRect(srcW, srcH, dstW, dstH);
     if (!EnsureIntermediateTextures(srcW, srcH, plan)) {
         return false;
     }
     lastExecutedPlan_ = plan;
+
+    if (IsHybridPlan(plan)) {
+        auto* ts = ctx_->TimestampHeap();
+        cmd->EndQuery(ts, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        // FSRCNNX grid for Hybrid2xLowRes is wired in Task 5; until then 2B degrades to plain EASU.
+        if (!hybrid_.Execute(cmd, srcTex, srcW, srcH, dstTex, dstW, dstH, rect, cfg, plan, nullptr, ts)) {
+            return false;
+        }
+        cmd->EndQuery(ts, D3D12_QUERY_TYPE_TIMESTAMP, 6);
+        return true;
+    }
 
     ID3D12DescriptorHeap* heaps[] = { ctx_->SrvUavHeap() };
     cmd->SetDescriptorHeaps(1, heaps);

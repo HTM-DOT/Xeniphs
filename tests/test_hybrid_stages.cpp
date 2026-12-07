@@ -1,0 +1,195 @@
+#include "test_runner.h"
+#include "gpu/adapter_selector.h"
+#include "gpu/d3d12_context.h"
+#include "gpu_test_util.h"
+#include "pipeline/hybrid_stages.h"
+#include "pipeline/upscale_pipeline.h"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+using namespace xeniphs;
+using namespace xeniphs::gpu_test;
+
+namespace {
+
+// One GPU context + pipeline running UpscaleMode::Auto (the hybrid path) into a dstW x dstH RGBA8 target.
+class HybridFixture {
+public:
+    explicit HybridFixture(uint32_t dstW = 1920, uint32_t dstH = 1080) : dstW_(dstW), dstH_(dstH) {
+        auto sel = SelectGpuAdapter(true);
+        XN_EXPECT(sel.adapter != nullptr);
+        std::string err;
+        XN_EXPECT(ctx.Initialize(sel.adapter.Get(), err));
+        XN_EXPECT(pipe.Initialize(ctx, XENIPHS_SHADER_DIR, XENIPHS_SOURCE_DIR "/assets/weights", err));
+        dst = CreateOutputTexture(ctx, dstW, dstH);
+        cfg.mode = UpscaleMode::Auto;
+        cfg.profile = UpscaleProfile::Realistic3D;
+        cfg.sharpness = 0.35f;
+    }
+    ~HybridFixture() {
+        pipe.Shutdown();
+        ctx.Shutdown();
+    }
+
+    // Runs one frame and returns the RGBA8 output.
+    std::vector<uint8_t> Run(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
+        auto src = CreateTextureWithUpload(ctx, w, h, rgba);
+        XN_EXPECT(ctx.ResetCommandList());
+        XN_EXPECT(pipe.Execute(ctx.CommandList(), src.tex.Get(), w, h, dst.tex.Get(), dstW_, dstH_, cfg));
+        pipe.EndFrame(ctx.CommandList());
+        ctx.ExecuteAndWait();
+        pipe.ResolveTimings();
+        return ReadbackTexture(ctx, dst);
+    }
+
+    std::vector<float> Debug(HybridStages::Tex t) {
+        ID3D12Resource* res = pipe.Hybrid().Debug(t);
+        XN_EXPECT(res != nullptr);
+        return ReadbackFloat16(ctx, res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+
+    D3D12Context ctx;
+    UpscalePipeline pipe;
+    GpuTestTexture dst;
+    AppConfig cfg;
+
+private:
+    uint32_t dstW_;
+    uint32_t dstH_;
+};
+
+std::vector<uint8_t> Solid(uint32_t w, uint32_t h, uint8_t v) {
+    std::vector<uint8_t> buf(static_cast<size_t>(w) * h * 4, v);
+    for (size_t i = 3; i < buf.size(); i += 4) buf[i] = 255;
+    return buf;
+}
+
+void SetPixel(std::vector<uint8_t>& buf, uint32_t w, uint32_t x, uint32_t y, uint8_t v) {
+    const size_t i = (static_cast<size_t>(y) * w + x) * 4;
+    buf[i] = buf[i + 1] = buf[i + 2] = v;
+}
+
+std::vector<uint8_t> Checker1px(uint32_t w, uint32_t h) {
+    auto buf = Solid(w, h, 0);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x)
+            if ((x + y) % 2 == 0) SetPixel(buf, w, x, y, 255);
+    return buf;
+}
+
+float Luma8(const std::vector<uint8_t>& px, uint32_t w, uint32_t x, uint32_t y) {
+    const size_t i = (static_cast<size_t>(y) * w + x) * 4;
+    return (0.2126f * px[i] + 0.7152f * px[i + 1] + 0.0722f * px[i + 2]) / 255.0f;
+}
+
+bool AllFiniteUnit(const std::vector<float>& v) {
+    return std::all_of(v.begin(), v.end(), [](float f) { return std::isfinite(f) && f >= 0.0f && f <= 1.0f; });
+}
+
+// 5x7 one-pixel-stroke glyphs.
+const char* kGlyphE[7] = {"#####", "#....", "#....", "####.", "#....", "#....", "#####"};
+const char* kGlyphH[7] = {"#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"};
+const char* kGlyphHash[7] = {".#.#.", ".#.#.", "#####", ".#.#.", "#####", ".#.#.", ".#.#."};
+
+struct Px {
+    uint32_t x, y;
+};
+
+std::vector<Px> DrawGlyphs(std::vector<uint8_t>& buf, uint32_t w, uint32_t ox, uint32_t oy) {
+    std::vector<Px> strokes;
+    const char** glyphs[3] = {kGlyphE, kGlyphH, kGlyphHash};
+    for (uint32_t g = 0; g < 3; ++g)
+        for (uint32_t r = 0; r < 7; ++r)
+            for (uint32_t c = 0; c < 5; ++c)
+                if (glyphs[g][r][c] == '#') {
+                    const uint32_t x = ox + g * 9 + c, y = oy + r;
+                    SetPixel(buf, w, x, y, 255);
+                    strokes.push_back({x, y});
+                }
+    return strokes;
+}
+
+} // namespace
+
+XN_TEST(Hybrid_Fp16Safety_ExtremeInputs) {
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    auto impulse = Solid(w, h, 0);
+    SetPixel(impulse, w, 640, 360, 255);
+    const std::vector<std::vector<uint8_t>> inputs = {Solid(w, h, 0), Solid(w, h, 255), Checker1px(w, h), impulse};
+    for (const auto& in : inputs) {
+        f.Run(in, w, h);
+        XN_EXPECT(AllFiniteUnit(f.Debug(HybridStages::Tex::AaRgba)));
+        XN_EXPECT(AllFiniteUnit(f.Debug(HybridStages::Tex::Sharpened)));
+    }
+}
+
+XN_TEST(Hybrid_ScaleMatrix_ExactRectAndCleanBorders) {
+    HybridFixture f;
+    const uint32_t sizes[3][2] = {{960, 540}, {1280, 720}, {1600, 900}};
+    for (const auto& s : sizes) {
+        XN_EXPECT((ComputeContentRect(s[0], s[1], 1920, 1080) == RectU32{0, 0, 1920, 1080}));
+        auto out = f.Run(Solid(s[0], s[1], 128), s[0], s[1]);
+        XN_EXPECT(Luma8(out, 1920, 0, 0) > 0.3f && Luma8(out, 1920, 1919, 1079) > 0.3f);
+    }
+    XN_EXPECT((ComputeContentRect(1024, 768, 1920, 1080) == RectU32{240, 0, 1440, 1080}));
+    auto out = f.Run(Solid(1024, 768, 128), 1024, 768);
+    for (uint32_t y = 0; y < 1080; y += 7) {
+        for (uint32_t x = 0; x < 1920; ++x) {
+            const size_t i = (static_cast<size_t>(y) * 1920 + x) * 4;
+            if (x < 240 || x >= 1680) {
+                XN_EXPECT(out[i] == 0 && out[i + 1] == 0 && out[i + 2] == 0);
+            }
+        }
+        XN_EXPECT(Luma8(out, 1920, 240, y) > 0.3f && Luma8(out, 1920, 1679, y) > 0.3f);
+    }
+}
+
+XN_TEST(Hybrid_TextMask_And_StrokeContrastPreserved) {
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    auto img = Solid(w, h, 64);
+    const auto strokes = DrawGlyphs(img, w, 600, 300);
+    auto out = f.Run(img, w, h);
+
+    const auto aa = f.Debug(HybridStages::Tex::AaRgba);
+    for (const auto& p : strokes) {
+        XN_EXPECT(aa[(static_cast<size_t>(p.y) * w + p.x) * 4 + 3] > 0.5f);
+    }
+
+    const float bg = Luma8(out, 1920, 200, 200);
+    const float srcContrast = 1.0f - 64.0f / 255.0f;
+    const float scale = 1920.0f / 1280.0f;
+    float worst = 1.0f;
+    for (const auto& p : strokes) {
+        const int cx = static_cast<int>(std::lround((p.x + 0.5f) * scale - 0.5f));
+        const int cy = static_cast<int>(std::lround((p.y + 0.5f) * scale - 0.5f));
+        float peak = 0.0f;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) peak = std::max(peak, Luma8(out, 1920, cx + dx, cy + dy));
+        worst = std::min(worst, (peak - bg) / srcContrast);
+    }
+    std::cout << "  [text] worst stroke contrast ratio " << worst << "\n";
+    XN_EXPECT(worst >= 0.90f);
+
+    // No halo: nothing around the glyphs undershoots the background.
+    const int x0 = static_cast<int>(600 * scale) - 4, x1 = static_cast<int>((600 + 27) * scale) + 4;
+    const int y0 = static_cast<int>(300 * scale) - 4, y1 = static_cast<int>((300 + 7) * scale) + 4;
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) XN_EXPECT(Luma8(out, 1920, x, y) >= bg - 0.02f);
+}
+
+XN_TEST(Hybrid_OddAndTinySources_NoOutOfBounds) {
+    HybridFixture f;
+    const uint32_t sizes[2][2] = {{1279, 719}, {100, 60}};
+    for (const auto& s : sizes) {
+        const RectU32 r = ComputeContentRect(s[0], s[1], 1920, 1080);
+        auto out = f.Run(Solid(s[0], s[1], 128), s[0], s[1]);
+        XN_EXPECT(Luma8(out, 1920, r.x + r.width / 2, r.y + r.height / 2) > 0.3f);
+        XN_EXPECT(Luma8(out, 1920, r.x, r.y) > 0.3f);
+        XN_EXPECT(Luma8(out, 1920, r.x + r.width - 1, r.y + r.height - 1) > 0.3f);
+        XN_EXPECT(AllFiniteUnit(f.Debug(HybridStages::Tex::Upscaled)));
+    }
+}
