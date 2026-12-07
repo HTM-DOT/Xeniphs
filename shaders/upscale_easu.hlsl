@@ -126,5 +126,14 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     const half bl = Y + 1.8556h * cb;
     const half gr = (Y - 0.2126h * r - 0.0722h * bl) * half(1.0 / 0.7152);
 
-    Upscaled[dtid.xy] = float4(saturate(float3(r, gr, bl)), saturate(float(sc.a)));
+    // Text/HUD: full-RGB sharp bilinear (area-correct: the blend ramp is squeezed to one output pixel), so
+    // 1 px strokes keep full contrast and colored text keeps its chroma. Max mask of the footprint, so the
+    // background pixels beside a stroke take the same path as the stroke.
+    const half scaleUp = half(max(float(RectW) / float(SrcW), 1.0));
+    const half2 fs = saturate((fc - 0.5h) * scaleUp + 0.5h);
+    const half3 sharp = lerp(lerp(s00.rgb, s10.rgb, fs.x), lerp(s01.rgb, s11.rgb, fs.x), fs.y);
+    const half text = saturate((max(max(s00.a, s10.a), max(s01.a, s11.a)) - 0.5h) * 4.0h);
+    const half3 rgb = lerp(half3(r, gr, bl), sharp, text);
+
+    Upscaled[dtid.xy] = float4(saturate(float3(rgb)), saturate(float(sc.a)));
 }

@@ -182,6 +182,38 @@ XN_TEST(Hybrid_TextMask_And_StrokeContrastPreserved) {
         for (int x = x0; x <= x1; ++x) XN_EXPECT(Luma8(out, 1920, x, y) >= bg - 0.02f);
 }
 
+XN_TEST(Hybrid_Text_StemsStaySharpAfterUpscale) {
+    // Vertical stems of the 'H' glyph (one source px wide) must reach the output with crisp sides:
+    // at 1.5x at most two partial-coverage pixels per stem crossing, and full peak contrast.
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    auto img = Solid(w, h, 64);
+    DrawGlyphs(img, w, 600, 300);
+    const auto out = f.Run(img, w, h);
+    const float bg = Luma8(out, 1920, 200, 200), c = 1.0f - 64.0f / 255.0f;
+    const float scale = 1920.0f / 1280.0f;
+    uint32_t worstMid = 0;
+    float worstPeak = 1.0f;
+    for (uint32_t r : {0u, 1u, 5u, 6u}) { // rows where the H has only its two stems
+        const int cy = static_cast<int>(std::lround((300 + r + 0.5f) * scale - 0.5f));
+        for (uint32_t stemX : {609u, 613u}) {
+            const int cx = static_cast<int>(std::lround((stemX + 0.5f) * scale - 0.5f));
+            uint32_t mid = 0;
+            float peak = 0.0f;
+            for (int dx = -2; dx <= 2; ++dx) {
+                const float v = (Luma8(out, 1920, cx + dx, cy) - bg) / c;
+                mid += v > 0.15f && v < 0.85f;
+                peak = std::max(peak, v);
+            }
+            worstMid = std::max(worstMid, mid);
+            worstPeak = std::min(worstPeak, peak);
+        }
+    }
+    std::cout << "  [text] stem partial pixels " << worstMid << ", peak " << worstPeak << "\n";
+    XN_EXPECT(worstMid <= 2);
+    XN_EXPECT(worstPeak >= 0.97f);
+}
+
 XN_TEST(Hybrid_PreAa_StaircaseEdgeUnmaskedAndBlended) {
     // Thick 1:4 staircase (bright above, dark below): the classic jaggy. It is geometry, not text.
     HybridFixture f;
