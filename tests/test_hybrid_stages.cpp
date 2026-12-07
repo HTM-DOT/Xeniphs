@@ -427,3 +427,86 @@ XN_TEST(Hybrid_DuplicateFrames_ZeroTemporalDispatches_BitIdenticalOutput) {
     XN_EXPECT(f.pipe.Hybrid().TemporalDispatchCount() == dispatches);
     XN_EXPECT(Checksum(ReadbackTexture(f.ctx, f.dst)) == a);
 }
+
+namespace {
+
+std::vector<uint8_t> FreshFirstFrame(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
+    HybridFixture f;
+    return f.Run(rgba, w, h);
+}
+
+int MaxAbsDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    int worst = 0;
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) worst = std::max(worst, std::abs(int(a[i]) - int(b[i])));
+    return a.size() == b.size() ? worst : 255;
+}
+
+} // namespace
+
+XN_TEST(Hybrid_ResizeMidSession_ReallocatesAndResets) {
+    const auto a720 = NoisyEdge(1280, 720, 0, 1);
+    const auto a900 = NoisyEdge(1600, 900, 0, 1);
+    const auto fresh900 = FreshFirstFrame(a900, 1600, 900);
+    const auto fresh720 = FreshFirstFrame(a720, 1280, 720);
+    HybridFixture f;
+    for (int i = 0; i < 5; ++i) f.Run(NoisyEdge(1280, 720, i, 1), 1280, 720);
+    const int d900 = MaxAbsDiff(f.Run(a900, 1600, 900), fresh900);
+    const int d720 = MaxAbsDiff(f.Run(a720, 1280, 720), fresh720);
+    std::cout << "  [resize] diff vs fresh: 900p " << d900 << "/255, back to 720p " << d720 << "/255\n";
+    XN_EXPECT(d900 / 255.0f < 0.002f && d720 / 255.0f < 0.002f);
+}
+
+XN_TEST(Hybrid_ModeSwitch_ResetsHistory) {
+    // A and B are consecutive noise frames of one scene: far below the scene-cut threshold, so only the
+    // mode-switch reset can make B's output match a fresh pipeline's first frame.
+    const uint32_t w = 1280, h = 720;
+    const auto b = NoisyEdge(w, h, 11, 1);
+    const auto fresh = FreshFirstFrame(b, w, h);
+    HybridFixture f;
+    for (uint32_t i = 0; i < 10; ++i) f.Run(NoisyEdge(w, h, i, 1), w, h);
+    f.cfg.mode = UpscaleMode::Direct1x;
+    f.Run(NoisyEdge(w, h, 10, 1), w, h);
+    f.cfg.mode = UpscaleMode::Auto;
+    const int d = MaxAbsDiff(f.Run(b, w, h), fresh);
+    std::cout << "  [mode switch] diff vs fresh " << d << "/255\n";
+    XN_EXPECT(d / 255.0f < 0.002f);
+}
+
+XN_TEST(Hybrid_FastMotionBeyondSearchRadius_NoGhosting) {
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    std::vector<uint8_t> out;
+    for (uint32_t i = 0; i < 20; ++i) out = f.Run(Bar(w, h, 100 + 40 * i, 16), w, h);
+    const uint32_t trail = 100 + 40 * 19;
+    const uint32_t limitX = (trail - 40) * 1920 / 1280;
+    uint32_t worst = 0;
+    for (uint32_t y = 0; y < 1080; y += 3)
+        for (uint32_t x = 0; x < limitX; ++x) {
+            const size_t i = (static_cast<size_t>(y) * 1920 + x) * 4;
+            worst = std::max<uint32_t>(worst, std::max({out[i], out[i + 1], out[i + 2]}));
+        }
+    std::cout << "  [fast bar] worst trail value " << worst << "/255\n";
+    XN_EXPECT(worst / 255.0f < 0.005f);
+}
+
+XN_TEST(Legacy_AllModesStillRun) {
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    const auto img = NoisyEdge(w, h, 0, 1);
+    struct M {
+        UpscaleMode mode;
+        UpscaleProfile profile;
+    };
+    const M modes[] = {{UpscaleMode::Neural2x, UpscaleProfile::Realistic3D},
+                       {UpscaleMode::ArtCnnUltra, UpscaleProfile::Realistic3D},
+                       {UpscaleMode::ArtCnnUltra, UpscaleProfile::Stylized},
+                       {UpscaleMode::Direct1x, UpscaleProfile::Realistic3D},
+                       {UpscaleMode::Off, UpscaleProfile::Realistic3D}};
+    for (const auto& m : modes) {
+        f.cfg.mode = m.mode;
+        f.cfg.profile = m.profile;
+        const auto out = f.Run(img, w, h);
+        // Bright half of the edge (bottom-left region of the source maps to the output's lower left).
+        XN_EXPECT(Luma8(out, 1920, 200, 1000) > 0.6f && Luma8(out, 1920, 1700, 100) < 0.4f);
+    }
+}
