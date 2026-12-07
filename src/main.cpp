@@ -1,4 +1,5 @@
 #include "app/frame_pacer.h"
+#include "overlay/cursor_overlay.h"
 #include "app/main_window.h"
 #include "capture/wgc_capture.h"
 #include "core/config.h"
@@ -270,6 +271,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
         return RunPacingTest(ctx, pipeline, overlay, cfg, exeDir / "pacing-test.log");
     }
 
+    CursorOverlay cursor;
+    if (!cursor.Initialize(ctx, exeDir / "shaders", err)) {
+        MessageBoxA(nullptr, ("Falha ao iniciar cursor: " + err).c_str(), "Xeniphs", MB_ICONERROR);
+        return 1;
+    }
+
     WgcCapture capture;
     if (!capture.Initialize(ctx, err)) {
         MessageBoxA(nullptr, ("Falha ao iniciar WGC: " + err).c_str(), "Xeniphs", MB_ICONERROR);
@@ -284,6 +291,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     auto stopScaling = [&](const std::wstring& reason) {
         if (!scalingActive) return;
         capture.StopCapture();
+        cursor.Release();
         overlay.Hide();
         scalingActive = false;
         targetHwnd = nullptr;
@@ -381,6 +389,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
         }
         // No new frame: re-present the cached output; nothing is dispatched.
         overlay.CopyOutputToBackBuffer(ctx.CommandList());
+        POINT cursorPos{};
+        const CursorImage* cursorImg = nullptr;
+        if (cursor.Track(targetHwnd, overlay.Width(), overlay.Height(), cursorPos, cursorImg)) {
+            cursor.Record(ctx.CommandList(), overlay.OutputUavTexture(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                          overlay.CurrentBackBuffer(), D3D12_RESOURCE_STATE_PRESENT, overlay.Width(),
+                          overlay.Height(), cursorPos, *cursorImg);
+        }
         if (ran) {
             pipeline.EndFrame(ctx.CommandList());
         }
@@ -404,5 +419,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     }
 
     stopScaling(L"Encerrando...");
+    ctx.WaitForGpu();
+    cursor.Shutdown();
     return 0;
 }

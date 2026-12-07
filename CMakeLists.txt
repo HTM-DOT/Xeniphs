@@ -33,6 +33,7 @@ set(XENIPHS_SHADERS
     flow_median
     scene_cut_reduce
     temporal_stabilize
+    cursor_composite
     fsrcnnx/fsrcnnx_p0
     fsrcnnx/fsrcnnx_p1
     fsrcnnx/fsrcnnx_p2
@@ -81,12 +82,13 @@ add_library(xeniphs_core STATIC
     src/pipeline/hybrid_stages.cpp
     src/capture/wgc_capture.cpp
     src/overlay/overlay_window.cpp
+    src/overlay/cursor_overlay.cpp
     src/app/hotkey_tray.cpp
     src/app/main_window.cpp
 )
 add_dependencies(xeniphs_core xeniphs_shaders)
 target_include_directories(xeniphs_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(xeniphs_core PUBLIC d3d12 d3d11 dxgi dxguid windowsapp dwmapi shell32 user32 comctl32 gdi32)
+target_link_libraries(xeniphs_core PUBLIC d3d12 d3d11 dxgi dxguid windowsapp dwmapi shell32 user32 comctl32 gdi32 magnification)
 
 add_executable(xeniphs WIN32
     src/main.cpp
@@ -112,6 +114,7 @@ add_executable(xeniphs_tests
     tests/test_main_window.cpp
     tests/test_frame_pacer.cpp
     tests/test_hybrid_stages.cpp
+    tests/test_cursor_overlay.cpp
 )
 target_compile_definitions(xeniphs_tests PRIVATE
     XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
