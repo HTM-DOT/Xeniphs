@@ -90,8 +90,11 @@ int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overla
                                                          IID_PPV_ARGS(&srcTex)))) {
             return 1;
         }
+        // Warm up long enough for the iGPU to leave its idle clocks (15 frames measured it cold and noisy),
+        // then average a steady window.
+        constexpr int kWarmup = 120, kMeasured = 60;
         PipelineTimings avg{};
-        for (int i = 0; i < 15; ++i) {
+        for (int i = 0; i < kWarmup + kMeasured; ++i) {
             if (!ctx.ResetCommandList()) return 1;
             if (!pipe.Execute(ctx.CommandList(), srcTex.Get(), srcW, srcH, overlay.OutputUavTexture(),
                               overlay.Width(), overlay.Height(), cfg)) {
@@ -103,9 +106,9 @@ int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overla
             ctx.ExecuteAndWait();
             overlay.Present(false);
             pipe.ResolveTimings();
-            if (i >= 5) {
+            if (i >= kWarmup) {
                 const PipelineTimings t = pipe.LastTimings();
-                for (const auto& c : caps) avg.*c.field += t.*c.field / 10.0f;
+                for (const auto& c : caps) avg.*c.field += t.*c.field / static_cast<float>(kMeasured);
             }
         }
         log << "[smoke-test] " << srcW << "x" << srcH << " -> " << overlay.Width() << "x" << overlay.Height()
