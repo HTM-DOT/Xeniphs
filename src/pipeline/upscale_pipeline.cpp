@@ -325,7 +325,11 @@ bool UpscalePipeline::Execute(ID3D12GraphicsCommandList* cmd,
         return false;
     }
 
-    const UpscalePlan plan = SelectUpscalePlan(srcW, srcH, dstW, dstH, cfg.mode);
+    UpscalePlan plan = SelectUpscalePlan(srcW, srcH, dstW, dstH, cfg.mode);
+    // shortcut: until HybridStages lands (Task 4), hybrid plans run the legacy FSRCNNX path
+    if (plan == UpscalePlan::Hybrid || plan == UpscalePlan::Hybrid2xLowRes) {
+        plan = SelectUpscalePlan(srcW, srcH, dstW, dstH, UpscaleMode::Neural2x);
+    }
     const RectU32 rect = ComputeContentRect(srcW, srcH, dstW, dstH);
     if (!EnsureIntermediateTextures(srcW, srcH, plan)) {
         return false;

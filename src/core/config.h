@@ -22,7 +22,20 @@ enum class UpscalePlan : uint32_t {
     Neural2xLite = 2,
     Direct1x = 3,
     ArtCnnUltra = 4,
+    Hybrid = 5,
+    Hybrid2xLowRes = 6,
 };
+
+// Phase 1b v2 per-profile stage tuning (spec §4).
+struct HybridTuning {
+    float edgeThreshold;
+    float detailGain;
+    float temporalGamma;
+    float maxHistoryStatic;
+};
+
+// Max source height for the FSRCNNX 2x low-res tier; 0 disables it. Set from the M0 measurement.
+inline uint32_t kHybrid2xMaxSrcHeight = 0;
 
 struct RectU32 {
     uint32_t x = 0;
@@ -43,5 +56,6 @@ struct AppConfig {
 
 RectU32 ComputeContentRect(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH);
 UpscalePlan SelectUpscalePlan(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH, UpscaleMode mode);
+HybridTuning TuningFor(UpscaleProfile profile);
 
 } // namespace xeniphs

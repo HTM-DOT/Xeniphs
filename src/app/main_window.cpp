@@ -116,10 +116,11 @@ void MainWindow::CreateControls(HWND hwnd, HINSTANCE hInst) {
         WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
         24, 170, 412, 160, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCmbMode)), hInst, nullptr);
     SendMessageW(cmbMode_, WM_SETFONT, reinterpret_cast<WPARAM>(fontUi_), TRUE);
-    SendMessageW(cmbMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto — FSRCNNX 8-0-4-1 Neural 2x (60 FPS)"));
+    SendMessageW(cmbMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto — Híbrido (AA + EASU + Temporal)"));
     SendMessageW(cmbMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"ArtCNN C4F16 Ultra (Máx. Qualidade — Ideal p/ 30 FPS)"));
     SendMessageW(cmbMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Direto 1x -> 1080p (Leve)"));
     SendMessageW(cmbMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off (Apenas Ajuste de Tela / Bypass)"));
+    SendMessageW(cmbMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"FSRCNNX (legado)"));
     SendMessageW(cmbMode_, CB_SETCURSEL, 0, 0);
 
     // Visual Profile
@@ -239,6 +240,7 @@ void MainWindow::SyncConfigFromControls() {
         case 1: config_->mode = UpscaleMode::ArtCnnUltra; break;
         case 2: config_->mode = UpscaleMode::Direct1x; break;
         case 3: config_->mode = UpscaleMode::Off; break;
+        case 4: config_->mode = UpscaleMode::Neural2x; break;
         default: break;
     }
 

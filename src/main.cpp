@@ -35,7 +35,9 @@ bool IsCapturableTarget(HWND hwnd, HWND overlayHwnd, HWND mainHwnd) {
 
 std::wstring ModelDisplayName(const AppConfig& cfg, uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH) {
     switch (SelectUpscalePlan(srcW, srcH, dstW, dstH, cfg.mode)) {
-        case UpscalePlan::Neural2xFull: return L"FSRCNNX 8-0-4-1 (60 FPS)";
+        case UpscalePlan::Neural2xFull: return L"FSRCNNX (legado)";
+        case UpscalePlan::Hybrid:         return L"Híbrido v2";
+        case UpscalePlan::Hybrid2xLowRes: return L"Híbrido v2 + FSRCNNX 2x";
         case UpscalePlan::ArtCnnUltra:
             return (cfg.profile == UpscaleProfile::Stylized) ? L"ArtCNN C4F16 DS Ultra" : L"ArtCNN C4F16 Ultra";
         case UpscalePlan::Neural2xLite: return L"CNN Lite 2x";
