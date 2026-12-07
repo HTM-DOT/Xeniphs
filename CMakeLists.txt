@@ -46,10 +46,11 @@ add_library(xeniphs_core STATIC
     src/gpu/d3d12_context.cpp
     src/pipeline/weight_loader.cpp
     src/pipeline/upscale_pipeline.cpp
+    src/capture/wgc_capture.cpp
 )
 add_dependencies(xeniphs_core xeniphs_shaders)
 target_include_directories(xeniphs_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(xeniphs_core PUBLIC d3d12 dxgi dxguid)
+target_link_libraries(xeniphs_core PUBLIC d3d12 d3d11 dxgi dxguid windowsapp dwmapi)
 
 enable_testing()
 
@@ -59,6 +60,7 @@ add_executable(xeniphs_tests
     tests/test_gpu_d3d12.cpp
     tests/test_weights.cpp
     tests/test_upscale_pipeline.cpp
+    tests/test_wgc_capture.cpp
 )
 target_compile_definitions(xeniphs_tests PRIVATE
     XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
