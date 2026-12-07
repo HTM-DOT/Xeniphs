@@ -47,6 +47,7 @@ add_library(xeniphs_core STATIC
     src/pipeline/weight_loader.cpp
     src/pipeline/upscale_pipeline.cpp
     src/capture/wgc_capture.cpp
+    src/overlay/overlay_window.cpp
 )
 add_dependencies(xeniphs_core xeniphs_shaders)
 target_include_directories(xeniphs_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -61,6 +62,7 @@ add_executable(xeniphs_tests
     tests/test_weights.cpp
     tests/test_upscale_pipeline.cpp
     tests/test_wgc_capture.cpp
+    tests/test_overlay.cpp
 )
 target_compile_definitions(xeniphs_tests PRIVATE
     XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
