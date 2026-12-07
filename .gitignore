@@ -1,0 +1,7 @@
+build/
+.superpowers/
+*.pdb
+*.ilk
+*.obj
+*.log
+__pycache__/
