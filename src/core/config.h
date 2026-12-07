@@ -52,7 +52,7 @@ struct RectU32 {
 struct AppConfig {
     UpscaleProfile profile = UpscaleProfile::Realistic3D;
     UpscaleMode mode = UpscaleMode::Auto;
-    float sharpness = 0.5f; // RCAS reaches its full stable limit at >= 0.5
+    float sharpness = 0.35f; // tuned with tools/compare_upscale.py: matches native 1080p sharpness
     bool preferIntelAdapter = true;
     bool showPerfOverlay = false;
 };

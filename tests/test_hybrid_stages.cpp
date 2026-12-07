@@ -268,49 +268,6 @@ std::vector<uint8_t> BlurredStep(uint32_t w, uint32_t h) {
 
 } // namespace
 
-XN_TEST(Hybrid_Detail_IncreasesEdgeEnergyWithoutRinging) {
-    HybridFixture f;
-    const uint32_t w = 1280, h = 720;
-    const auto img = BlurredStep(w, h);
-    f.Run(img, w, h);
-    const auto det = f.Debug(HybridStages::Tex::DetailLuma);
-    XN_EXPECT(det.size() == static_cast<size_t>(w) * h);
-    if (det.size() != static_cast<size_t>(w) * h) return;
-
-    float srcEnergy = 0.0f, detEnergy = 0.0f, mx = 0.0f, mn = 1.0f;
-    for (uint32_t y = 100; y < 620; ++y)
-        for (uint32_t x = 630; x < 650; ++x) {
-            srcEnergy += std::abs(Luma8(img, w, x + 1, y) - Luma8(img, w, x, y));
-            const size_t i = static_cast<size_t>(y) * w + x;
-            detEnergy += std::abs(det[i + 1] - det[i]);
-            mx = std::max(mx, det[i]);
-            mn = std::min(mn, det[i]);
-        }
-    // Edge band sharpness: energy over the 3 px ramp, not total variation (which is invariant); use max step.
-    float srcStep = 0.0f, detStep = 0.0f;
-    for (uint32_t x = 630; x < 650; ++x) {
-        const size_t i = static_cast<size_t>(360) * w + x;
-        srcStep = std::max(srcStep, Luma8(img, w, x + 1, 360) - Luma8(img, w, x, 360));
-        detStep = std::max(detStep, det[i + 1] - det[i]);
-    }
-    std::cout << "  [detail] max step src " << srcStep << " -> detail " << detStep << ", range [" << mn << ", " << mx
-              << "], band energy " << srcEnergy << " -> " << detEnergy << "\n";
-    XN_EXPECT(detStep > 1.10f * srcStep);
-    XN_EXPECT(mx <= 0.8f + 0.01f && mn >= 0.2f - 0.01f);
-}
-
-XN_TEST(Hybrid_Detail_Fp16Safety) {
-    HybridFixture f;
-    const uint32_t w = 1280, h = 720;
-    auto impulse = Solid(w, h, 0);
-    SetPixel(impulse, w, 640, 360, 255);
-    const std::vector<std::vector<uint8_t>> inputs = {Solid(w, h, 0), Solid(w, h, 255), Checker1px(w, h), impulse};
-    for (const auto& in : inputs) {
-        f.Run(in, w, h);
-        XN_EXPECT(AllFiniteUnit(f.Debug(HybridStages::Tex::DetailLuma)));
-    }
-}
-
 XN_TEST(Hybrid_2xLowRes_540p_RunsWhenEnabled) {
     const uint32_t saved = kHybrid2xMaxSrcHeight;
     kHybrid2xMaxSrcHeight = 540;

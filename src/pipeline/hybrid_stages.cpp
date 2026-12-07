@@ -70,7 +70,7 @@ bool HybridStages::Initialize(D3D12Context& ctx, const std::filesystem::path& sh
         }
         return true;
     };
-    return buildPso("pre_aa_mask.cso", psoPreAa_) && buildPso("detail_luma_1x.cso", psoDetail_) &&
+    return buildPso("pre_aa_mask.cso", psoPreAa_) &&
            buildPso("upscale_easu.cso", psoEasu_) &&
            buildPso("sharpen_rcas.cso", psoRcas_) && buildPso("flow_downsample.cso", psoFlowDown_) &&
            buildPso("optical_flow_coarse.cso", psoFlow_) && buildPso("flow_median.cso", psoMedian_) &&
@@ -92,11 +92,9 @@ void HybridStages::Shutdown() {
     historyValid_ = false;
     texSharpened_.Reset();
     texUpscaled_.Reset();
-    texDetail_.Reset();
     texAa_.Reset();
     psoRcas_.Reset();
     psoEasu_.Reset();
-    psoDetail_.Reset();
     psoPreAa_.Reset();
     rootSig_.Reset();
     srcW_ = srcH_ = dstW_ = dstH_ = 0;
@@ -106,7 +104,6 @@ void HybridStages::Shutdown() {
 ID3D12Resource* HybridStages::Debug(Tex t) const {
     switch (t) {
         case Tex::AaRgba: return texAa_.Get();
-        case Tex::DetailLuma: return texDetail_.Get();
         case Tex::Upscaled: return texUpscaled_.Get();
         case Tex::Sharpened: return texSharpened_.Get();
         case Tex::History: return texHist_[1 - histRead_].Get(); // written by the last frame
@@ -121,7 +118,6 @@ bool HybridStages::EnsureTextures(uint32_t srcW, uint32_t srcH, uint32_t dstW, u
     auto* dev = ctx_->Device();
     srcW_ = srcH_ = dstW_ = dstH_ = 0;
     if (!CreateUavTexture(dev, srcW, srcH, DXGI_FORMAT_R16G16B16A16_FLOAT, texAa_) ||
-        !CreateUavTexture(dev, srcW, srcH, DXGI_FORMAT_R16_FLOAT, texDetail_) ||
         !CreateUavTexture(dev, dstW, dstH, DXGI_FORMAT_R16G16B16A16_FLOAT, texUpscaled_) ||
         !CreateUavTexture(dev, dstW, dstH, DXGI_FORMAT_R16G16B16A16_FLOAT, texSharpened_)) {
         return false;
@@ -205,12 +201,9 @@ bool HybridStages::Execute(ID3D12GraphicsCommandList* cmd, ID3D12Resource* srcTe
     Transition(cmd, texAa_.Get(), kUav, kSrv);
     cmd->EndQuery(ts, D3D12_QUERY_TYPE_TIMESTAMP, 1);
 
-    // Stage 2A: 1x luma detail restorer (skipped on 2B, where the FSRCNNX grid supplies luma)
-    if (!useGrid) {
-        dispatch(psoDetail_.Get(), {texAa_.Get()}, {texDetail_.Get()}, (srcW + 15) / 16, (srcH + 15) / 16);
-        Transition(cmd, texDetail_.Get(), kUav, kSrv);
-        hc.flags |= 1u; // FLAG_DETAIL_PRESENT
-    } else {
+    // Stage 2: only path 2B (FSRCNNX grid) has one. The 1x detail restorer (2A) was removed: against native
+    // 1080p screenshots it cost fidelity (-0.3 dB) for sharpness that RCAS adds more cleanly.
+    if (useGrid) {
         recordGrid();
         cmd->SetDescriptorHeaps(1, heaps);
         cmd->SetComputeRootSignature(rootSig_.Get());
@@ -218,8 +211,8 @@ bool HybridStages::Execute(ID3D12GraphicsCommandList* cmd, ID3D12Resource* srcTe
     cmd->EndQuery(ts, D3D12_QUERY_TYPE_TIMESTAMP, 2);
 
     // Stage 3: EASU (luma from detail / FSRCNNX grid / AA source) + RCAS
-    dispatch(psoEasu_.Get(), {texAa_.Get(), useGrid ? nullptr : texDetail_.Get(), useGrid ? fsrcnnxGrid : nullptr}, {texUpscaled_.Get()},
-             (dstW + 7) / 8, (dstH + 7) / 8);
+    dispatch(psoEasu_.Get(), {texAa_.Get(), nullptr, useGrid ? fsrcnnxGrid : nullptr}, {texUpscaled_.Get()},
+             (dstW + 15) / 16, (dstH + 15) / 16); // 16x16 groups: see upscale_easu.hlsl
     Transition(cmd, texUpscaled_.Get(), kUav, kSrv);
     dispatch(psoRcas_.Get(), {texUpscaled_.Get()}, {texSharpened_.Get()}, (dstW + 7) / 8, (dstH + 7) / 8);
     Transition(cmd, texSharpened_.Get(), kUav, kSrv);
@@ -256,7 +249,6 @@ bool HybridStages::Execute(ID3D12GraphicsCommandList* cmd, ID3D12Resource* srcTe
                               texMv_.Get(), texGroupSums_.Get(), texSceneCut_.Get(), histIn}) {
         Transition(cmd, r, kSrv, kUav);
     }
-    if (!useGrid) Transition(cmd, texDetail_.Get(), kSrv, kUav);
     qCur_ = 1 - qCur_;
     histRead_ = 1 - histRead_;
     historyValid_ = true;

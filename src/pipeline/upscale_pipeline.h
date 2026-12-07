@@ -29,7 +29,7 @@ struct PipelineTimings {
     float totalMs = 0.0f; // Begin -> end of Execute
 };
 
-// Timestamp slots: 0 Begin, 1 PreAA, 2 Detail, 3 Upscale, 4 Flow, 5 Temporal, 6 ExecuteEnd, 7 BackBufferCopyEnd.
+// Timestamp slots: 0 Begin, 1 PreAA, 2 Stage2 (FSRCNNX grid on path 2B; empty otherwise), 3 Upscale, 4 Flow, 5 Temporal, 6 ExecuteEnd, 7 BackBufferCopyEnd.
 // Legacy plans reuse 1..3 (preclean, cnn, downscale) and 4 (end of FSRCNNX p6).
 inline constexpr uint32_t kTsCount = 8;
 

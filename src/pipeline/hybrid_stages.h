@@ -14,7 +14,7 @@ namespace xeniphs {
 
 class HybridStages {
 public:
-    enum class Tex { AaRgba, DetailLuma, Upscaled, Sharpened, History, CoarseMv };
+    enum class Tex { AaRgba, Upscaled, Sharpened, History, CoarseMv };
 
     bool Initialize(D3D12Context& ctx, const std::filesystem::path& shaderDir, std::string& outError);
     void Shutdown();
@@ -41,7 +41,6 @@ private:
     D3D12Context* ctx_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoPreAa_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDetail_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoEasu_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoRcas_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoFlowDown_;
@@ -51,7 +50,6 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoTemporal_;
 
     Microsoft::WRL::ComPtr<ID3D12Resource> texAa_;        // src, RGBA16F (rgb, text_mask)
-    Microsoft::WRL::ComPtr<ID3D12Resource> texDetail_;    // src, R16F restored luma
     Microsoft::WRL::ComPtr<ID3D12Resource> texUpscaled_;  // dst, RGBA16F (rgb, text_mask)
     Microsoft::WRL::ComPtr<ID3D12Resource> texSharpened_; // dst, RGBA16F (rgb, text_mask)
     Microsoft::WRL::ComPtr<ID3D12Resource> texQ_[2];      // quarter, R16F luma (current / previous)
