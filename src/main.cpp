@@ -50,59 +50,92 @@ std::wstring ModelDisplayName(const AppConfig& cfg, uint32_t srcW, uint32_t srcH
     return L"Xeniphs";
 }
 
-int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overlay, const AppConfig& cfg) {
-    const uint32_t srcW = 1280, srcH = 720;
-    D3D12_HEAP_PROPERTIES heap{};
-    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-    D3D12_RESOURCE_DESC desc{};
-    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    desc.Width = srcW;
-    desc.Height = srcH;
-    desc.DepthOrArraySize = 1;
-    desc.MipLevels = 1;
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-
-    Microsoft::WRL::ComPtr<ID3D12Resource> srcTex;
-    if (FAILED(ctx.Device()->CreateCommittedResource(
-            &heap, D3D12_HEAP_FLAG_NONE, &desc,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&srcTex)))) {
-        return 1;
-    }
-
-    float sumMs = 0.0f;
-    for (int i = 0; i < 15; ++i) {
-        if (!ctx.ResetCommandList()) return 1;
-        if (!pipe.Execute(ctx.CommandList(), srcTex.Get(), srcW, srcH,
-                          overlay.OutputUavTexture(), overlay.Width(), overlay.Height(), cfg)) {
-            ctx.AbortCommandList();
+// Runs UpscaleMode::Auto (the hybrid path) at 1280x720 and 960x540 into the overlay target and gates the
+// 720p run on the spec's per-stage hard caps and the 8.0 ms total. Writes the report to logPath too,
+// because a GUI-subsystem exe has no console unless launched from one.
+int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overlay, AppConfig cfg,
+                 const std::filesystem::path& logPath) {
+    cfg.mode = UpscaleMode::Auto;
+    struct Cap {
+        const char* name;
+        float PipelineTimings::*field;
+        float cap;
+    };
+    const Cap caps[] = {{"backbuffer-copy", &PipelineTimings::backBufferCopyMs, 0.5f},
+                        {"preAA", &PipelineTimings::preAaMs, 0.8f},
+                        {"detail", &PipelineTimings::detailMs, 3.0f},
+                        {"easu+rcas", &PipelineTimings::upscaleMs, 2.0f},
+                        {"flow", &PipelineTimings::flowMs, 1.7f},
+                        {"temporal", &PipelineTimings::temporalMs, 1.7f},
+                        {"total", &PipelineTimings::totalMs, 8.0f}};
+    std::ostringstream log;
+    bool ok = true;
+    const uint32_t sizes[2][2] = {{1280, 720}, {960, 540}};
+    for (const auto& s : sizes) {
+        const uint32_t srcW = s[0], srcH = s[1];
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = srcW;
+        desc.Height = srcH;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        Microsoft::WRL::ComPtr<ID3D12Resource> srcTex;
+        if (FAILED(ctx.Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                                         IID_PPV_ARGS(&srcTex)))) {
             return 1;
         }
-        overlay.CopyOutputToBackBuffer(ctx.CommandList());
-        pipe.EndFrame(ctx.CommandList());
-        ctx.ExecuteAndWait();
-        overlay.Present(false);
-        pipe.ResolveTimings();
-        if (i >= 5) sumMs += pipe.LastTimings().totalMs;
+        PipelineTimings avg{};
+        for (int i = 0; i < 15; ++i) {
+            if (!ctx.ResetCommandList()) return 1;
+            if (!pipe.Execute(ctx.CommandList(), srcTex.Get(), srcW, srcH, overlay.OutputUavTexture(),
+                              overlay.Width(), overlay.Height(), cfg)) {
+                ctx.AbortCommandList();
+                return 1;
+            }
+            overlay.CopyOutputToBackBuffer(ctx.CommandList());
+            pipe.EndFrame(ctx.CommandList());
+            ctx.ExecuteAndWait();
+            overlay.Present(false);
+            pipe.ResolveTimings();
+            if (i >= 5) {
+                const PipelineTimings t = pipe.LastTimings();
+                for (const auto& c : caps) avg.*c.field += t.*c.field / 10.0f;
+            }
+        }
+        log << "[smoke-test] " << srcW << "x" << srcH << " -> " << overlay.Width() << "x" << overlay.Height()
+            << " Auto avg ms:";
+        for (const auto& c : caps) log << " " << c.name << "=" << avg.*c.field;
+        log << "\n";
+        if (!(avg.totalMs > 0.0f)) ok = false;
+        for (const auto& c : caps) {
+            // Spec caps are stated for 720p -> 1080p; flow + temporal share Stage 4's 1.7 ms.
+            const float v = (c.field == &PipelineTimings::flowMs || c.field == &PipelineTimings::temporalMs)
+                                ? avg.flowMs + avg.temporalMs
+                                : avg.*c.field;
+            const bool gated = (srcH == 720) || (c.field == &PipelineTimings::totalMs);
+            if (gated && v > c.cap) {
+                log << "[smoke-test] FAIL " << srcW << "x" << srcH << ": " << c.name << " " << v << " ms > cap "
+                    << c.cap << " ms\n";
+                ok = false;
+            }
+        }
     }
-
-    const float avgMs = sumMs / 10.0f;
+    log << (ok ? "[smoke-test] OK\n" : "[smoke-test] FAILED\n");
+    if (FILE* f = nullptr; _wfopen_s(&f, logPath.c_str(), L"w") == 0 && f) {
+        fputs(log.str().c_str(), f);
+        fclose(f);
+    }
     if (AttachConsole(ATTACH_PARENT_PROCESS)) {
         FILE* fp = nullptr;
         freopen_s(&fp, "CONOUT$", "w", stdout);
-        const PipelineTimings t = pipe.LastTimings();
-        std::cout << "[smoke-test] OK — Intel Iris Xe avg total: " << avgMs << " ms (last frame:";
-        const std::pair<const char*, float> fields[] = {
-            {"preclean", t.precleanMs}, {"cnn", t.cnnMs}, {"fsrcnnx-core", t.fsrcnnxCoreMs},
-            {"downscale+cas", t.downscaleCasMs}, {"preAA", t.preAaMs}, {"detail", t.detailMs},
-            {"easu+rcas", t.upscaleMs}, {"flow", t.flowMs}, {"temporal", t.temporalMs},
-            {"backbuffer-copy", t.backBufferCopyMs}};
-        for (const auto& [name, v] : fields) {
-            if (v > 0.0f) std::cout << " " << name << "=" << v;
-        }
-        std::cout << " ms)\n";
+        std::cout << log.str();
     }
-    return (avgMs > 0.0f && avgMs < 16.67f) ? 0 : 1;
+    return ok ? 0 : 1;
 }
 
 // 60 s of the paced loop over a synthetic 1280x720 source that changes every second vblank (a 30 FPS
@@ -231,7 +264,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     }
 
     if (smokeTest && !pacingTest) {
-        return RunSmokeTest(ctx, pipeline, overlay, cfg);
+        return RunSmokeTest(ctx, pipeline, overlay, cfg, exeDir / "smoke-test.log");
     }
     if (pacingTest) {
         return RunPacingTest(ctx, pipeline, overlay, cfg, exeDir / "pacing-test.log");
