@@ -420,6 +420,32 @@ XN_TEST(Hybrid_Temporal_StaticConvergence) {
     for (uint32_t i = 20; i < 30; ++i) XN_EXPECT(hrms[i] < 0.002f);
 }
 
+XN_TEST(Hybrid_Temporal_StaticDetailIsNotSoftened) {
+    // A static, detailed (non-text) scene: the converged output must match frame 1, which has no history.
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    auto img = Solid(w, h, 128);
+    uint32_t seed = 12345u;
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            seed = seed * 1664525u + 1013904223u;
+            SetPixel(img, w, x, y, static_cast<uint8_t>(96 + (seed >> 24) % 64)); // contrast < text threshold
+        }
+    const auto first = f.Run(img, w, h);
+    std::vector<uint8_t> last;
+    for (int i = 0; i < 12; ++i) last = f.Run(img, w, h);
+    double sum = 0.0;
+    int worst = 0;
+    for (size_t i = 0; i < first.size(); i += 4) {
+        const int d = std::abs(int(first[i + 1]) - int(last[i + 1]));
+        sum += d;
+        worst = std::max(worst, d);
+    }
+    const double mean = sum / (first.size() / 4);
+    std::cout << "  [temporal] static detail drift: mean " << mean << "/255, max " << worst << "/255\n";
+    XN_EXPECT(mean < 0.25 && worst <= 2);
+}
+
 XN_TEST(Hybrid_Temporal_MovingBar_NoGhosting) {
     HybridFixture f;
     const uint32_t w = 1280, h = 720;

@@ -73,7 +73,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
     m1 /= 9.0;
     const float3 sigma = sqrt(max(m2 / 9.0 - m1 * m1, 0.0));
     const float gamma = mask > 0.5 ? 0.75 : TemporalGamma;
-    const float3 lo = max(mn, m1 - gamma * sigma), hi = min(mx, m1 + gamma * sigma);
+    // The box always contains the current sample: otherwise sharp detail outside mean +- gamma*sigma pulls
+    // static history toward the local mean every frame (permanent blur).
+    const float3 lo = min(max(mn, m1 - gamma * sigma), cur), hi = max(min(mx, m1 + gamma * sigma), cur);
 
     const float2 rectWH = float2(RectW, RectH), src = float2(SrcW, SrcH);
     const float2 srcPos = (float2(p) + 0.5 - float2(RectX, RectY)) * src / rectWH;
