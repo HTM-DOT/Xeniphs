@@ -1,4 +1,4 @@
-#include "app/hotkey_tray.h"
+#include "app/main_window.h"
 #include "capture/wgc_capture.h"
 #include "core/config.h"
 #include "gpu/adapter_selector.h"
@@ -12,7 +12,6 @@
 #include <iostream>
 #include <string>
 #include <thread>
-#include <vector>
 #include <windows.h>
 
 using namespace xeniphs;
@@ -25,13 +24,25 @@ std::filesystem::path GetExeDir() {
     return std::filesystem::path(buf).parent_path();
 }
 
-bool IsCapturableTarget(HWND hwnd, HWND overlayHwnd, HWND trayHwnd) {
-    if (!hwnd || hwnd == overlayHwnd || hwnd == trayHwnd) return false;
+bool IsCapturableTarget(HWND hwnd, HWND overlayHwnd, HWND mainHwnd) {
+    if (!hwnd || hwnd == overlayHwnd || hwnd == mainHwnd) return false;
     if (hwnd == GetDesktopWindow() || hwnd == GetShellWindow()) return false;
     if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
     RECT rc{};
     if (!GetClientRect(hwnd, &rc)) return false;
     return (rc.right - rc.left) > 64 && (rc.bottom - rc.top) > 64;
+}
+
+std::wstring ModelDisplayName(const AppConfig& cfg, uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH) {
+    switch (SelectUpscalePlan(srcW, srcH, dstW, dstH, cfg.mode)) {
+        case UpscalePlan::Neural2xFull: return L"FSRCNNX 8-0-4-1 (60 FPS)";
+        case UpscalePlan::ArtCnnUltra:
+            return (cfg.profile == UpscaleProfile::Stylized) ? L"ArtCNN C4F16 DS Ultra" : L"ArtCNN C4F16 Ultra";
+        case UpscalePlan::Neural2xLite: return L"CNN Lite 2x";
+        case UpscalePlan::Direct1x:     return L"Direto 1x + CAS";
+        case UpscalePlan::Bypass:       return L"Bypass";
+    }
+    return L"Xeniphs";
 }
 
 int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overlay, const AppConfig& cfg) {
@@ -51,7 +62,6 @@ int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overla
     if (FAILED(ctx.Device()->CreateCommittedResource(
             &heap, D3D12_HEAP_FLAG_NONE, &desc,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&srcTex)))) {
-        std::cerr << "[smoke-test] Failed to allocate synthetic 720p texture\n";
         return 1;
     }
 
@@ -60,138 +70,125 @@ int RunSmokeTest(D3D12Context& ctx, UpscalePipeline& pipe, OverlayWindow& overla
         if (!ctx.ResetCommandList()) return 1;
         if (!pipe.Execute(ctx.CommandList(), srcTex.Get(), srcW, srcH,
                           overlay.OutputUavTexture(), overlay.Width(), overlay.Height(), cfg)) {
-            std::cerr << "[smoke-test] UpscalePipeline::Execute failed\n";
+            ctx.AbortCommandList();
             return 1;
         }
         overlay.CopyOutputToBackBuffer(ctx.CommandList());
         ctx.ExecuteAndWait();
         overlay.Present(false);
         pipe.ResolveTimings();
-        if (i >= 5) {
-            sumMs += pipe.LastTimings().totalMs;
-        }
+        if (i >= 5) sumMs += pipe.LastTimings().totalMs;
     }
 
     const float avgMs = sumMs / 10.0f;
-    std::cout << "[smoke-test] OK — Intel Iris Xe FSRCNNX 8-0-4-1 (720p->1440p->1080p) + Overlay Copy avg: "
-              << avgMs << " ms (60Hz budget < 16.67 ms)\n";
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        FILE* fp = nullptr;
+        freopen_s(&fp, "CONOUT$", "w", stdout);
+        std::cout << "[smoke-test] OK — Intel Iris Xe FSRCNNX 8-0-4-1 avg: " << avgMs << " ms\n";
+    }
     return (avgMs > 0.0f && avgMs < 16.67f) ? 0 : 1;
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
-    bool smokeTest = false;
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--smoke-test") == 0) {
-            smokeTest = true;
-        }
-    }
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
+    const bool smokeTest = (cmdLine && wcsstr(cmdLine, L"--smoke-test") != nullptr);
+
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     AppConfig cfg{};
     auto sel = SelectGpuAdapter(cfg.preferIntelAdapter);
     if (!sel.adapter) {
-        std::cerr << "[Xeniphs] Adapter selection failed: " << sel.error << "\n";
+        if (!smokeTest) {
+            std::wstring msg = L"Não foi possível inicializar a Intel Iris Xe:\n" +
+                               std::wstring(sel.error.begin(), sel.error.end());
+            MessageBoxW(nullptr, msg.c_str(), L"Xeniphs — Erro de GPU", MB_ICONERROR);
+        }
         return 1;
     }
-    std::wcout << L"[Xeniphs] Selected GPU: " << sel.info.name
-               << L" (SM 6.2=" << sel.info.supportsSm62
-               << L", FP16=" << sel.info.supportsNativeFp16 << L")\n";
 
     D3D12Context ctx;
     std::string err;
     if (!ctx.Initialize(sel.adapter.Get(), err)) {
-        std::cerr << "[Xeniphs] D3D12Context init failed: " << err << "\n";
+        if (!smokeTest) {
+            MessageBoxA(nullptr, ("Falha ao iniciar D3D12: " + err).c_str(), "Xeniphs", MB_ICONERROR);
+        }
         return 1;
     }
 
     const auto exeDir = GetExeDir();
-    const auto shaderDir = exeDir / "shaders";
-    const auto weightsDir = exeDir / "assets" / "weights";
-
     UpscalePipeline pipeline;
-    if (!pipeline.Initialize(ctx, shaderDir, weightsDir, err)) {
-        std::cerr << "[Xeniphs] UpscalePipeline init failed: " << err << "\n";
-        ctx.Shutdown();
+    if (!pipeline.Initialize(ctx, exeDir / "shaders", exeDir / "assets" / "weights", err)) {
+        if (!smokeTest) {
+            MessageBoxA(nullptr, ("Falha ao carregar shaders/modelos: " + err).c_str(), "Xeniphs", MB_ICONERROR);
+        }
         return 1;
     }
 
     OverlayWindow overlay;
-    if (!overlay.Initialize(ctx, GetModuleHandleW(nullptr), err)) {
-        std::cerr << "[Xeniphs] OverlayWindow init failed: " << err << "\n";
-        pipeline.Shutdown();
-        ctx.Shutdown();
+    if (!overlay.Initialize(ctx, hInst, err)) {
+        if (!smokeTest) {
+            MessageBoxA(nullptr, ("Falha ao criar overlay: " + err).c_str(), "Xeniphs", MB_ICONERROR);
+        }
         return 1;
     }
 
     if (smokeTest) {
-        const int rc = RunSmokeTest(ctx, pipeline, overlay, cfg);
-        overlay.Shutdown();
-        pipeline.Shutdown();
-        ctx.Shutdown();
-        return rc;
+        return RunSmokeTest(ctx, pipeline, overlay, cfg);
     }
 
     WgcCapture capture;
     if (!capture.Initialize(ctx, err)) {
-        std::cerr << "[Xeniphs] WgcCapture init failed: " << err << "\n";
-        overlay.Shutdown();
-        pipeline.Shutdown();
-        ctx.Shutdown();
+        MessageBoxA(nullptr, ("Falha ao iniciar WGC: " + err).c_str(), "Xeniphs", MB_ICONERROR);
         return 1;
     }
 
     bool running = true;
     bool scalingActive = false;
     HWND targetHwnd = nullptr;
+    MainWindow mainWin;
 
-    auto stopScaling = [&]() {
+    auto stopScaling = [&](const std::wstring& reason) {
         if (!scalingActive) return;
         capture.StopCapture();
         overlay.Hide();
         scalingActive = false;
         targetHwnd = nullptr;
-        std::cout << "[Xeniphs] Scaling OFF\n";
+        mainWin.SetScalingState(false, reason);
     };
 
-    HotkeyTray tray;
-    auto toggleScaling = [&]() {
+    auto startScaling = [&]() {
         if (scalingActive) {
-            stopScaling();
-            tray.UpdateTooltip(L"Xeniphs (Iris Xe) — Parado (Ctrl+Alt+S)");
+            stopScaling(L"Pronto (parado pelo usuário).");
             return;
         }
         HWND fg = GetForegroundWindow();
-        if (!IsCapturableTarget(fg, overlay.Hwnd(), tray.Hwnd())) {
-            std::cerr << "[Xeniphs] Nenhuma janela de jogo em foco para escalar.\n";
+        if (!IsCapturableTarget(fg, overlay.Hwnd(), mainWin.Hwnd())) {
+            mainWin.SetScalingState(false, L"Nenhuma janela de jogo em foco! Clique no jogo durante a contagem.");
             return;
         }
         std::string capErr;
         if (!capture.StartCapture(fg, capErr)) {
-            std::cerr << "[Xeniphs] Falha ao iniciar captura WGC: " << capErr << "\n";
+            mainWin.SetScalingState(false, L"Erro na captura WGC — tente colocar o jogo em Modo Janela/Sem Bordas.");
             return;
         }
         targetHwnd = fg;
         scalingActive = true;
-        tray.UpdateTooltip(L"Xeniphs (Iris Xe) — ATIVO (Ctrl+Alt+S)");
-        std::cout << "[Xeniphs] Scaling ON (HWND=" << fg << ")\n";
+        mainWin.SetScalingState(true, L"ATIVO — rodando na Intel Iris Xe (Alt-Tab ou Ctrl+Alt+S para parar)");
     };
 
-    if (!tray.Initialize(GetModuleHandleW(nullptr), cfg, {
-            toggleScaling,
+    if (!mainWin.Initialize(hInst, cfg, sel.info.name, {
+            startScaling,
+            [&]() { stopScaling(L"Pronto."); },
             [&]() { running = false; }
         }, err)) {
-        std::cerr << "[Xeniphs] HotkeyTray init failed: " << err << "\n";
-        capture.Shutdown();
-        overlay.Shutdown();
-        pipeline.Shutdown();
-        ctx.Shutdown();
+        MessageBoxA(nullptr, ("Falha ao criar interface: " + err).c_str(), "Xeniphs", MB_ICONERROR);
         return 1;
     }
 
-    std::cout << "[Xeniphs] Pronto na bandeja do sistema! Foque seu jogo (janela/borderless) e aperte Ctrl+Alt+S.\n";
+    mainWin.Show();
 
-    uint64_t frameCounter = 0;
+    auto lastMetricsUpdate = std::chrono::steady_clock::now();
     while (running) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -209,18 +206,15 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        // Auto-disengage if user Alt-Tabs away or target closes/minimizes
         HWND fg = GetForegroundWindow();
-        if (fg != targetHwnd && fg != overlay.Hwnd() && fg != tray.Hwnd()) {
-            stopScaling();
-            tray.UpdateTooltip(L"Xeniphs (Iris Xe) — Parado (Alt-Tab)");
+        if (fg != targetHwnd && fg != overlay.Hwnd()) {
+            stopScaling(L"Pausado automaticamente (Alt-Tab).");
             continue;
         }
 
         CapturedFrame frame = capture.AcquireLatestFrame();
         if (frame.targetClosed) {
-            stopScaling();
-            tray.UpdateTooltip(L"Xeniphs (Iris Xe) — Parado (Janela fechada)");
+            stopScaling(L"Parado (janela do jogo fechada ou minimizada).");
             continue;
         }
 
@@ -236,12 +230,14 @@ int main(int argc, char** argv) {
                     }
                     overlay.Present(true);
                     pipeline.ResolveTimings();
-                    ++frameCounter;
-                    if (cfg.showPerfOverlay && (frameCounter % 60 == 0)) {
+
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now - lastMetricsUpdate >= std::chrono::milliseconds(500)) {
+                        lastMetricsUpdate = now;
                         const auto t = pipeline.LastTimings();
-                        std::cout << "[Xeniphs Iris Xe] " << frame.width << "x" << frame.height
-                                  << " -> " << overlay.Width() << "x" << overlay.Height()
-                                  << " | total=" << t.totalMs << "ms (cnn=" << t.cnnMs << "ms)\n";
+                        mainWin.UpdateLiveMetrics(
+                            frame.width, frame.height, overlay.Width(), overlay.Height(),
+                            t.totalMs, ModelDisplayName(cfg, frame.width, frame.height, overlay.Width(), overlay.Height()));
                     }
                 } else {
                     ctx.AbortCommandList();
@@ -252,11 +248,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    stopScaling();
-    tray.Shutdown();
-    capture.Shutdown();
-    overlay.Shutdown();
-    pipeline.Shutdown();
-    ctx.Shutdown();
+    stopScaling(L"Encerrando...");
     return 0;
 }

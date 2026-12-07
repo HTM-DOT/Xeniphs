@@ -72,12 +72,13 @@ add_library(xeniphs_core STATIC
     src/capture/wgc_capture.cpp
     src/overlay/overlay_window.cpp
     src/app/hotkey_tray.cpp
+    src/app/main_window.cpp
 )
 add_dependencies(xeniphs_core xeniphs_shaders)
 target_include_directories(xeniphs_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(xeniphs_core PUBLIC d3d12 d3d11 dxgi dxguid windowsapp dwmapi shell32 user32)
+target_link_libraries(xeniphs_core PUBLIC d3d12 d3d11 dxgi dxguid windowsapp dwmapi shell32 user32 comctl32 gdi32)
 
-add_executable(xeniphs
+add_executable(xeniphs WIN32
     src/main.cpp
 )
 target_link_libraries(xeniphs PRIVATE xeniphs_core)
@@ -98,6 +99,7 @@ add_executable(xeniphs_tests
     tests/test_wgc_capture.cpp
     tests/test_overlay.cpp
     tests/test_hotkey_tray.cpp
+    tests/test_main_window.cpp
 )
 target_compile_definitions(xeniphs_tests PRIVATE
     XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
