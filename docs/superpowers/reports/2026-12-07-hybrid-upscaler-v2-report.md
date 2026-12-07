@@ -145,3 +145,36 @@ Kept as the spec pins them: the AA edge threshold (0.08/0.06) and the span (≤ 
 **Smoke gate (after this round, 720p, 3 runs):** total 3.6–3.9 ms (budget 8.0); Stage 3 1.18–1.29 ms (cap 2.0; the text path adds about 0.1–0.2 ms). Stage 4 (flow + temporal) measures 1.93–2.08 ms against its 1.7 cap, so `--smoke-test` exits 1. This machine is measuring slower than at report time: the unchanged back-buffer copy swings 0.38–0.57 ms (0.38 then), and Stage 4 already read 1.72–2.11 ms before any change in this round. Two Stage 4 fixes were measured (6 runs each, 720p medians) and dropped: fusing RCAS into the temporal pass cut Stage 3 from 1.15 to 0.84 ms but raised the temporal pass from 1.35 to 1.94 ms (total 3.49 → 3.74), and a 10-bit `Sharpened` input moved Stage 4 from 1.86 to 1.82 ms, inside the noise.
 
 **Smoke warm-up fix:** the smoke test ran 15 frames and averaged frames 5–14, measuring the iGPU before it left its idle clocks. It now warms up 120 frames and averages the next 60. Over 5 runs at 720p: Stage 3 0.86–0.92 ms, Stage 4 (flow + temporal) 1.44–1.60 ms (cap 1.7), total 2.67–2.92 ms; exit 0 every run. The pipeline itself didn't change; the earlier failures were a cold-clock measurement. An A/B with 10-bit intermediates was inside that noise, so the change was dropped.
+
+## 8. Rework against real screenshots
+
+Until this round, quality was judged on synthetic test images only. `tools/compare_upscale.py` now runs the real pipeline headless on native in-game captures (`bench/reference`, see `bench/README.md`). It makes a 1/1.5 input from each frame two ways, point-sampled (aliased) and area-averaged (antialiased), and scores the 1.5× upscale against the native frame.
+
+Per-stage dumps showed where the v2 pipeline lost to plain Lanczos:
+- the 12-tap EASU was softer and less faithful;
+- the 1× detail restorer cost about 0.3 dB;
+- pre-AA re-blurred edges that were already antialiased;
+- the sharp text path made antialiased game text blocky;
+- RCAS at full strength overshot native sharpness.
+
+| Final output vs native (mean of 2 frames) | PSNR | SSIM | sharpness (1.0 = native) |
+|---|---|---|---|
+| v2, aliased input | 31.44 | 0.938 | 1.06 |
+| **reworked, aliased input** | **32.27** | **0.952** | **1.04** |
+| Lanczos, aliased input | 32.08 | 0.956 | 1.04 |
+| v2, smooth input | 31.15 | 0.941 | 1.01 |
+| **reworked, smooth input** | **32.39** | **0.957** | **0.98** |
+| Lanczos, smooth input | 32.37 | 0.958 | 0.96 |
+
+Changes:
+- **Luma upscale:** separable Lanczos-3 in groupshared memory (16×16 groups) with a 4×4 anti-ringing clamp.
+- **Detail restorer:** removed.
+- **Pre-AA:** blends only one-pixel (aliased) steps.
+- **Sharp text path:** applies only to two-tone windows (pixel fonts).
+- **Default sharpness:** 0.35.
+
+The spec's Stage 2A and its EASU-family Stage 3 are replaced on this measured evidence.
+
+**Cost on a real frame** (headless tool, 150 warm frames): the upscale stage (Lanczos + RCAS) takes 1.71–1.84 ms (cap 2.0), against 1.31 ms for the old EASU on the same frame. The smoke test passes (its flat source reads Stage 3 at 1.25–1.30 ms). Real content costs more than the smoke source in every stage, so the smoke gate is optimistic.
+
+**Not done:** LS1 isn't in the comparison, since it can't run headless. SSIM is still about 0.004 below Lanczos on aliased input; that's what pre-AA trades for smoother stair-steps.
