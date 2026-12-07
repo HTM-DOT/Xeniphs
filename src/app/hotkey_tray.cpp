@@ -92,11 +92,14 @@ LRESULT CALLBACK HotkeyTray::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     if (msg == WM_NCCREATE) {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
         self = reinterpret_cast<HotkeyTray*>(cs->lpCreateParams);
+        if (self) {
+            self->hwnd_ = hwnd;
+        }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
     } else {
         self = reinterpret_cast<HotkeyTray*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
-    return self ? self->HandleMessage(msg, wParam, lParam) : DefWindowProcW(hwnd, msg, wParam, lParam);
+    return self ? self->HandleMessage(hwnd, msg, wParam, lParam) : DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 void HotkeyTray::ShowContextMenu() {
@@ -135,7 +138,7 @@ void HotkeyTray::ShowContextMenu() {
     DestroyMenu(menu);
 }
 
-LRESULT HotkeyTray::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+LRESULT HotkeyTray::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_HOTKEY && wParam == kHotkeyToggleId) {
         if (callbacks_.onToggleScaling) callbacks_.onToggleScaling();
         return 0;
@@ -161,7 +164,7 @@ LRESULT HotkeyTray::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     }
-    return DefWindowProcW(hwnd_, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 } // namespace xeniphs

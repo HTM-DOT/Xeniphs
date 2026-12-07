@@ -74,6 +74,7 @@ add_executable(xeniphs_tests
     tests/test_upscale_pipeline.cpp
     tests/test_wgc_capture.cpp
     tests/test_overlay.cpp
+    tests/test_hotkey_tray.cpp
 )
 target_compile_definitions(xeniphs_tests PRIVATE
     XENIPHS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
