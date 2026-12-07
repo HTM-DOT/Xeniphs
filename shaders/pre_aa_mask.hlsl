@@ -93,7 +93,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
         const half span = half(dN + dP);
         const half endChosen = nearN ? endN : endP;
         const bool correct = ((m - lAvg) < 0.0h) != (endChosen < 0.0h);
-        half blend = correct ? (0.5h - dist / span) : 0.0h;
+        half blend = correct ? (0.5h - dist / span) : 0.0h; // span = dN + dP >= 2: no division guard needed
         blend = max(blend, 0.0h) * (1.0h - mask); // never smear text/HUD strokes
         outRgb = lerp(rgbM, LoadRgb(int2(dtid.xy) + across), blend);
     }

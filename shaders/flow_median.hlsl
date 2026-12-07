@@ -1,6 +1,7 @@
 // Xeniphs Phase 1b v2 — Stage 4a.3: 3x3 per-component median of the coarse flow (outlier rejection), plus
 // per-group sums of |luma(cur) - luma(prev)| x 1024 at quarter resolution for the scene-cut detector.
 // Max per-group sum: 64 px x 1024 = 65536; whole 720p frame 57600 x 1024 < 2^32.
+// No FP16 intermediates: motion (|mv| <= 18 src px) and luma deltas are FP32, sums are uint.
 #include "hybrid_common.hlsli"
 
 Texture2D<float2> MvRaw : register(t0);

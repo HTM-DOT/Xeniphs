@@ -91,7 +91,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     // Narrower across the edge, wider along it: smooths stair-steps without blurring the edge itself.
     const half2 len2 = half2(1.0h + (stretch - 1.0h) * len, 1.0h - 0.5h * len);
     const half lob = 0.5h - 0.29h * len;
-    const half clp = 1.0h / lob;
+    const half clp = 1.0h / lob; // lob >= 0.21 since len is saturated
 
     half acc = 0.0h, wsum = 0.0h;
     Tap(acc, wsum, b, half2(0.0h, -1.0h) - f, dir, len2, lob, clp);

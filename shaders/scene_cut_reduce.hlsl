@@ -1,5 +1,6 @@
 // Xeniphs Phase 1b v2 — Stage 4a.4: one 256-thread group sums the per-group luma deltas and raises the
 // scene-cut flag when the mean absolute quarter-res luma delta exceeds 0.18 (spec Stage 4 hard reset).
+// No FP16: uint sums (< 2^32, see flow_median), one FP32 division by qw*qh >= 1.
 #include "hybrid_common.hlsli"
 
 Texture2D<uint> GroupSums : register(t0);
