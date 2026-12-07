@@ -48,10 +48,21 @@ add_library(xeniphs_core STATIC
     src/pipeline/upscale_pipeline.cpp
     src/capture/wgc_capture.cpp
     src/overlay/overlay_window.cpp
+    src/app/hotkey_tray.cpp
 )
 add_dependencies(xeniphs_core xeniphs_shaders)
 target_include_directories(xeniphs_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(xeniphs_core PUBLIC d3d12 d3d11 dxgi dxguid windowsapp dwmapi)
+target_link_libraries(xeniphs_core PUBLIC d3d12 d3d11 dxgi dxguid windowsapp dwmapi shell32 user32)
+
+add_executable(xeniphs
+    src/main.cpp
+)
+target_link_libraries(xeniphs PRIVATE xeniphs_core)
+add_custom_command(TARGET xeniphs POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${XENIPHS_SHADER_OUT_DIR}" "$<TARGET_FILE_DIR:xeniphs>/shaders"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets/weights" "$<TARGET_FILE_DIR:xeniphs>/assets/weights"
+    COMMENT "Copying compiled shaders and FP16 weights next to xeniphs.exe"
+)
 
 enable_testing()
 
