@@ -72,10 +72,24 @@ bool HybridStages::Initialize(D3D12Context& ctx, const std::filesystem::path& sh
     };
     return buildPso("pre_aa_mask.cso", psoPreAa_) && buildPso("detail_luma_1x.cso", psoDetail_) &&
            buildPso("upscale_easu.cso", psoEasu_) &&
-           buildPso("sharpen_rcas.cso", psoRcas_);
+           buildPso("sharpen_rcas.cso", psoRcas_) && buildPso("flow_downsample.cso", psoFlowDown_) &&
+           buildPso("optical_flow_coarse.cso", psoFlow_) && buildPso("flow_median.cso", psoMedian_) &&
+           buildPso("scene_cut_reduce.cso", psoCut_) && buildPso("temporal_stabilize.cso", psoTemporal_);
 }
 
 void HybridStages::Shutdown() {
+    for (auto& t : texHist_) t.Reset();
+    for (auto& t : texQ_) t.Reset();
+    texSceneCut_.Reset();
+    texGroupSums_.Reset();
+    texMv_.Reset();
+    texMvRaw_.Reset();
+    psoTemporal_.Reset();
+    psoCut_.Reset();
+    psoMedian_.Reset();
+    psoFlow_.Reset();
+    psoFlowDown_.Reset();
+    historyValid_ = false;
     texSharpened_.Reset();
     texUpscaled_.Reset();
     texDetail_.Reset();
@@ -95,6 +109,8 @@ ID3D12Resource* HybridStages::Debug(Tex t) const {
         case Tex::DetailLuma: return texDetail_.Get();
         case Tex::Upscaled: return texUpscaled_.Get();
         case Tex::Sharpened: return texSharpened_.Get();
+        case Tex::History: return texHist_[1 - histRead_].Get(); // written by the last frame
+        case Tex::CoarseMv: return texMv_.Get();
         default: return nullptr;
     }
 }
@@ -110,6 +126,18 @@ bool HybridStages::EnsureTextures(uint32_t srcW, uint32_t srcH, uint32_t dstW, u
         !CreateUavTexture(dev, dstW, dstH, DXGI_FORMAT_R16G16B16A16_FLOAT, texSharpened_)) {
         return false;
     }
+    const uint32_t qw = (srcW + 3) / 4, qh = (srcH + 3) / 4;
+    for (auto& t : texQ_)
+        if (!CreateUavTexture(dev, qw, qh, DXGI_FORMAT_R16_FLOAT, t)) return false;
+    for (auto& t : texHist_)
+        if (!CreateUavTexture(dev, dstW, dstH, DXGI_FORMAT_R16G16B16A16_FLOAT, t)) return false;
+    if (!CreateUavTexture(dev, qw, qh, DXGI_FORMAT_R16G16_FLOAT, texMvRaw_) ||
+        !CreateUavTexture(dev, qw, qh, DXGI_FORMAT_R16G16_FLOAT, texMv_) ||
+        !CreateUavTexture(dev, (qw + 7) / 8, (qh + 7) / 8, DXGI_FORMAT_R32_UINT, texGroupSums_) ||
+        !CreateUavTexture(dev, 1, 1, DXGI_FORMAT_R32_UINT, texSceneCut_)) {
+        return false;
+    }
+    historyValid_ = false;
     srcW_ = srcW;
     srcH_ = srcH;
     dstW_ = dstW;
@@ -142,6 +170,7 @@ bool HybridStages::Execute(ID3D12GraphicsCommandList* cmd, ID3D12Resource* srcTe
     hc.maxHistoryStatic = tune.maxHistoryStatic;
     const bool useGrid = (plan == UpscalePlan::Hybrid2xLowRes) && fsrcnnxGrid && recordGrid;
     if (useGrid) hc.flags |= 2u; // FLAG_FSRCNNX_GRID
+    if (!historyValid_) hc.flags |= 4u; // FLAG_HISTORY_RESET
 
     ID3D12DescriptorHeap* heaps[] = { ctx_->SrvUavHeap() };
     cmd->SetDescriptorHeaps(1, heaps);
@@ -192,16 +221,45 @@ bool HybridStages::Execute(ID3D12GraphicsCommandList* cmd, ID3D12Resource* srcTe
     dispatch(psoEasu_.Get(), {texAa_.Get(), useGrid ? nullptr : texDetail_.Get(), useGrid ? fsrcnnxGrid : nullptr}, {texUpscaled_.Get()},
              (dstW + 7) / 8, (dstH + 7) / 8);
     Transition(cmd, texUpscaled_.Get(), kUav, kSrv);
-    dispatch(psoRcas_.Get(), {texUpscaled_.Get()}, {dstTex, texSharpened_.Get()}, (dstW + 7) / 8, (dstH + 7) / 8);
+    dispatch(psoRcas_.Get(), {texUpscaled_.Get()}, {texSharpened_.Get()}, (dstW + 7) / 8, (dstH + 7) / 8);
+    Transition(cmd, texSharpened_.Get(), kUav, kSrv);
     cmd->EndQuery(ts, D3D12_QUERY_TYPE_TIMESTAMP, 3);
 
-    // Stage 4: flow + temporal (Task 7)
+    // Stage 4a: quarter-res luma -> coarse flow -> median + scene-cut sums -> scene-cut flag
+    const uint32_t qw = (srcW + 3) / 4, qh = (srcH + 3) / 4;
+    ID3D12Resource* qCur = texQ_[qCur_].Get();
+    ID3D12Resource* qPrev = texQ_[1 - qCur_].Get();
+    dispatch(psoFlowDown_.Get(), {texAa_.Get()}, {qCur}, (qw + 7) / 8, (qh + 7) / 8);
+    Transition(cmd, qCur, kUav, kSrv);
+    Transition(cmd, qPrev, kUav, kSrv);
+    dispatch(psoFlow_.Get(), {qCur, qPrev}, {texMvRaw_.Get()}, (qw + 7) / 8, (qh + 7) / 8);
+    Transition(cmd, texMvRaw_.Get(), kUav, kSrv);
+    dispatch(psoMedian_.Get(), {texMvRaw_.Get(), qCur, qPrev}, {texMv_.Get(), texGroupSums_.Get()}, (qw + 7) / 8,
+             (qh + 7) / 8);
+    Transition(cmd, texMv_.Get(), kUav, kSrv);
+    Transition(cmd, texGroupSums_.Get(), kUav, kSrv);
+    dispatch(psoCut_.Get(), {texGroupSums_.Get()}, {texSceneCut_.Get()}, 1, 1);
+    Transition(cmd, texSceneCut_.Get(), kUav, kSrv);
     cmd->EndQuery(ts, D3D12_QUERY_TYPE_TIMESTAMP, 4);
+
+    // Stage 4b: motion-compensated temporal stabilizer -> dstTex + next history
+    ID3D12Resource* histIn = texHist_[histRead_].Get();
+    ID3D12Resource* histOut = texHist_[1 - histRead_].Get();
+    Transition(cmd, histIn, kUav, kSrv);
+    dispatch(psoTemporal_.Get(), {texSharpened_.Get(), texMv_.Get(), histIn, texSceneCut_.Get()}, {dstTex, histOut},
+             (dstW + 15) / 16, (dstH + 15) / 16);
+    ++temporalDispatches_;
     cmd->EndQuery(ts, D3D12_QUERY_TYPE_TIMESTAMP, 5);
 
-    Transition(cmd, texAa_.Get(), kSrv, kUav);
+    // Leave every intermediate in UNORDERED_ACCESS (tests read them back; next frame writes them).
+    for (ID3D12Resource* r : {texAa_.Get(), texUpscaled_.Get(), texSharpened_.Get(), qCur, qPrev, texMvRaw_.Get(),
+                              texMv_.Get(), texGroupSums_.Get(), texSceneCut_.Get(), histIn}) {
+        Transition(cmd, r, kSrv, kUav);
+    }
     if (!useGrid) Transition(cmd, texDetail_.Get(), kSrv, kUav);
-    Transition(cmd, texUpscaled_.Get(), kSrv, kUav);
+    qCur_ = 1 - qCur_;
+    histRead_ = 1 - histRead_;
+    historyValid_ = true;
     return true;
 }
 

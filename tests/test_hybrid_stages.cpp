@@ -4,6 +4,7 @@
 #include "gpu_test_util.h"
 #include "pipeline/hybrid_stages.h"
 #include "pipeline/upscale_pipeline.h"
+#include "app/frame_pacer.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -268,4 +269,161 @@ XN_TEST(Hybrid_2xLowRes_540p_RunsWhenEnabled) {
         XN_EXPECT(detailMs > 0.0f); // the FSRCNNX grid ran inside the Stage 2 window
     }
     kHybrid2xMaxSrcHeight = saved;
+}
+
+namespace {
+
+// Gray 0.2 / 0.8 half-plane split by the line y = 0.37x + 100.3, box-filtered 4x4 per pixel (sub-pixel edge),
+// plus deterministic per-frame noise in {-amp..amp}/255.
+std::vector<uint8_t> NoisyEdge(uint32_t w, uint32_t h, uint32_t frame, int amp) {
+    std::vector<uint8_t> buf(static_cast<size_t>(w) * h * 4, 255);
+    uint32_t lcg = 12345u + frame * 7919u;
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            int cover = 0;
+            for (int sy = 0; sy < 4; ++sy)
+                for (int sx = 0; sx < 4; ++sx)
+                    cover += (y + (sy + 0.5f) / 4) > 0.37f * (x + (sx + 0.5f) / 4) + 100.3f;
+            lcg = lcg * 1664525u + 1013904223u;
+            const int noise = static_cast<int>((lcg >> 24) % (2 * amp + 1)) - amp;
+            const int v = std::clamp(51 + (153 * cover) / 16 + noise, 0, 255);
+            SetPixel(buf, w, x, y, static_cast<uint8_t>(v));
+        }
+    return buf;
+}
+
+float RmsDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    double s = 0.0;
+    size_t n = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (i % 4 == 3) continue;
+        const double d = (static_cast<double>(a[i]) - b[i]) / 255.0;
+        s += d * d;
+        ++n;
+    }
+    return static_cast<float>(std::sqrt(s / static_cast<double>(n)));
+}
+
+std::vector<uint8_t> Bar(uint32_t w, uint32_t h, uint32_t x0, uint32_t width) {
+    auto buf = Solid(w, h, 0);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = x0; x < std::min(w, x0 + width); ++x) SetPixel(buf, w, x, y, 255);
+    return buf;
+}
+
+std::vector<uint8_t> Checker32(uint32_t w, uint32_t h) {
+    auto buf = Solid(w, h, 0);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x)
+            if (((x / 32) + (y / 32)) % 2 == 0) SetPixel(buf, w, x, y, 255);
+    return buf;
+}
+
+std::vector<uint8_t> GradientX(uint32_t w, uint32_t h) {
+    auto buf = Solid(w, h, 0);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) SetPixel(buf, w, x, y, static_cast<uint8_t>(x * 255 / (w - 1)));
+    return buf;
+}
+
+uint64_t Checksum(const std::vector<uint8_t>& px) {
+    uint64_t h = 1469598103934665603ull;
+    for (uint8_t b : px) h = (h ^ b) * 1099511628211ull;
+    return h;
+}
+
+} // namespace
+
+XN_TEST(Hybrid_Temporal_StaticConvergence) {
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    std::vector<float> rms, hrms;
+    std::vector<uint8_t> prev;
+    std::vector<float> hprev;
+    for (uint32_t i = 0; i < 30; ++i) {
+        // +-1/255: at the spec cap alpha = 0.65 an EMA keeps (1-a)*sqrt(2/(1+a)) = 27% of the frame-to-frame
+        // noise, so +-2/255 (8-bit rms 0.0080) cannot reach 0.002 under any spec-conformant stabilizer.
+        auto out = f.Run(NoisyEdge(w, h, i, 1), w, h);
+        auto hist = f.Debug(HybridStages::Tex::History);
+        rms.push_back(prev.empty() ? 0.0f : RmsDiff(out, prev));
+        double s2 = 0.0;
+        for (size_t k = 0; !hprev.empty() && k < hist.size(); ++k)
+            if (k % 4 != 3) s2 += (hist[k] - hprev[k]) * (hist[k] - hprev[k]);
+        hrms.push_back(static_cast<float>(std::sqrt(s2 / (hist.size() * 0.75))));
+        prev = std::move(out);
+        hprev = std::move(hist);
+    }
+    std::cout << "  [static] float history rms f20=" << hrms[20] << " f29=" << hrms[29] << "\n";
+    std::cout << "  [static] rms";
+    for (uint32_t i = 1; i < 30; i += 3) std::cout << " f" << i << "=" << rms[i];
+    std::cout << "\n";
+    // Gate on the float history (the exact pre-quantization output): one 8-bit LSB (0.0039) exceeds 0.002.
+    for (uint32_t i = 3; i <= 20; ++i) XN_EXPECT(hrms[i] <= hrms[i - 1] + 1e-4f);
+    for (uint32_t i = 20; i < 30; ++i) XN_EXPECT(hrms[i] < 0.002f);
+}
+
+XN_TEST(Hybrid_Temporal_MovingBar_NoGhosting) {
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    std::vector<uint8_t> out;
+    for (uint32_t i = 0; i < 20; ++i) out = f.Run(Bar(w, h, 100 + 8 * i, 16), w, h);
+    const uint32_t trail = 100 + 8 * 19;                   // trailing edge (source x) on the last frame
+    const uint32_t limitX = (trail - 8) * 1920 / 1280;     // > 8 source px behind it, in output pixels
+    uint32_t worst = 0;
+    for (uint32_t y = 0; y < 1080; y += 3)
+        for (uint32_t x = 0; x < limitX; ++x) {
+            const size_t i = (static_cast<size_t>(y) * 1920 + x) * 4;
+            worst = std::max<uint32_t>(worst, std::max({out[i], out[i + 1], out[i + 2]}));
+        }
+    std::cout << "  [bar] worst trail value " << worst << "/255\n";
+    XN_EXPECT(worst / 255.0f < 0.005f);
+}
+
+XN_TEST(Hybrid_Temporal_SceneCut_InstantReset) {
+    const uint32_t w = 1280, h = 720;
+    std::vector<uint8_t> cut, fresh;
+    {
+        HybridFixture f;
+        for (int i = 0; i < 10; ++i) f.Run(Checker32(w, h), w, h);
+        cut = f.Run(GradientX(w, h), w, h);
+    }
+    {
+        HybridFixture f;
+        fresh = f.Run(GradientX(w, h), w, h);
+    }
+    int worst = 0;
+    for (size_t i = 0; i < cut.size(); ++i) worst = std::max(worst, std::abs(int(cut[i]) - int(fresh[i])));
+    std::cout << "  [cut] max diff vs fresh " << worst << "/255\n";
+    XN_EXPECT(worst / 255.0f < 0.002f);
+}
+
+XN_TEST(Hybrid_Flow_Fp16Safety) {
+    HybridFixture f;
+    const uint32_t w = 1280, h = 720;
+    auto impulse = Solid(w, h, 0);
+    SetPixel(impulse, w, 640, 360, 255);
+    const std::vector<std::vector<uint8_t>> inputs = {Solid(w, h, 0), Solid(w, h, 255), Checker1px(w, h), impulse};
+    for (const auto& in : inputs) {
+        f.Run(in, w, h);
+        f.Run(in, w, h);
+        const auto mv = f.Debug(HybridStages::Tex::CoarseMv);
+        XN_EXPECT(!mv.empty());
+        XN_EXPECT(std::all_of(mv.begin(), mv.end(), [](float v) { return std::isfinite(v) && std::abs(v) <= 16.0f; }));
+    }
+}
+
+XN_TEST(Hybrid_DuplicateFrames_ZeroTemporalDispatches_BitIdenticalOutput) {
+    HybridFixture f;
+    FramePacer pacer;
+    const uint32_t w = 1280, h = 720;
+    std::vector<uint8_t> out;
+    if (pacer.OnVblank(true)) out = f.Run(NoisyEdge(w, h, 0, 2), w, h);
+    const uint64_t a = Checksum(out);
+    const uint32_t dispatches = f.pipe.Hybrid().TemporalDispatchCount();
+    XN_EXPECT(dispatches > 0);
+    for (int v = 0; v < 5; ++v) {
+        if (pacer.OnVblank(false)) out = f.Run(NoisyEdge(w, h, 1, 2), w, h);
+    }
+    XN_EXPECT(f.pipe.Hybrid().TemporalDispatchCount() == dispatches);
+    XN_EXPECT(Checksum(ReadbackTexture(f.ctx, f.dst)) == a);
 }

@@ -5,8 +5,7 @@
 #include "hybrid_common.hlsli"
 
 Texture2D<float4> Upscaled : register(t0);
-RWTexture2D<float4> DstTex : register(u0);
-RWTexture2D<float4> Sharpened : register(u1);
+RWTexture2D<float4> Sharpened : register(u0); // rgb, text_mask; Stage 4b writes the final target
 
 half4 LoadIn(int2 p) {
     p = clamp(p, int2(RectX, RectY), int2(RectX + RectW - 1, RectY + RectH - 1)); // never sample the black border
@@ -17,7 +16,6 @@ half4 LoadIn(int2 p) {
 void main(uint3 dtid : SV_DispatchThreadID) {
     if (dtid.x >= DstW || dtid.y >= DstH) return;
     if (!InsideRect(dtid.xy)) {
-        DstTex[dtid.xy] = float4(0.0, 0.0, 0.0, 1.0);
         Sharpened[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
@@ -39,6 +37,5 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     half3 o = (lobe * (b + d + f + h) + e) / (4.0h * lobe + 1.0h);
     o = clamp(o, min(mn4, e), max(mx4, e));
 
-    DstTex[dtid.xy] = float4(float3(saturate(o)), 1.0);
     Sharpened[dtid.xy] = float4(float3(saturate(o)), float(mask));
 }

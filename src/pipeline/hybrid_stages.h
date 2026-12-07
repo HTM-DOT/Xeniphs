@@ -32,6 +32,9 @@ public:
     ID3D12Resource* Debug(Tex t) const;
     uint32_t TemporalDispatchCount() const { return temporalDispatches_; }
 
+    // Forces alpha = 0 on the next frame (mode/plan switch). Size changes reset on their own.
+    void ResetHistory() { historyValid_ = false; }
+
 private:
     bool EnsureTextures(uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH);
 
@@ -41,14 +44,28 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDetail_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoEasu_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> psoRcas_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> psoFlowDown_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> psoFlow_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> psoMedian_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> psoCut_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> psoTemporal_;
 
     Microsoft::WRL::ComPtr<ID3D12Resource> texAa_;        // src, RGBA16F (rgb, text_mask)
     Microsoft::WRL::ComPtr<ID3D12Resource> texDetail_;    // src, R16F restored luma
     Microsoft::WRL::ComPtr<ID3D12Resource> texUpscaled_;  // dst, RGBA16F (rgb, text_mask)
     Microsoft::WRL::ComPtr<ID3D12Resource> texSharpened_; // dst, RGBA16F (rgb, text_mask)
+    Microsoft::WRL::ComPtr<ID3D12Resource> texQ_[2];      // quarter, R16F luma (current / previous)
+    Microsoft::WRL::ComPtr<ID3D12Resource> texMvRaw_;     // quarter, RG16F
+    Microsoft::WRL::ComPtr<ID3D12Resource> texMv_;        // quarter, RG16F source-pixel motion (median)
+    Microsoft::WRL::ComPtr<ID3D12Resource> texGroupSums_; // ceil(q/8), R32_UINT luma-delta sums
+    Microsoft::WRL::ComPtr<ID3D12Resource> texSceneCut_;  // 1x1, R32_UINT flag
+    Microsoft::WRL::ComPtr<ID3D12Resource> texHist_[2];   // dst, RGBA16F (rgb, confidence)
 
     uint32_t srcW_ = 0, srcH_ = 0, dstW_ = 0, dstH_ = 0;
     uint32_t temporalDispatches_ = 0;
+    uint32_t qCur_ = 0;     // texQ_ written this frame
+    uint32_t histRead_ = 0; // texHist_ read this frame (the other one is written)
+    bool historyValid_ = false;
 };
 
 } // namespace xeniphs

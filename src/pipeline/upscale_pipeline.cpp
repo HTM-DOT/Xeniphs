@@ -365,6 +365,7 @@ bool UpscalePipeline::Execute(ID3D12GraphicsCommandList* cmd,
     if (!EnsureIntermediateTextures(srcW, srcH, plan)) {
         return false;
     }
+    if (plan != lastExecutedPlan_) hybrid_.ResetHistory(); // mode/plan switch: no stale history
     lastExecutedPlan_ = plan;
 
     if (IsHybridPlan(plan)) {

@@ -46,7 +46,9 @@ XN_TEST(UpscalePipeline_720pTo1080p_AutoHybrid_RunsUnder8msOnIrisXe) {
     std::cout << "  [Iris Xe 720p->1080p hybrid avg] " << avgMs << " ms"
               << " (preAA=" << pipe.LastTimings().preAaMs
               << "ms, detail=" << pipe.LastTimings().detailMs
-              << "ms, upscale=" << pipe.LastTimings().upscaleMs << "ms)\n";
+              << "ms, upscale=" << pipe.LastTimings().upscaleMs
+              << "ms, flow=" << pipe.LastTimings().flowMs
+              << "ms, temporal=" << pipe.LastTimings().temporalMs << "ms)\n";
     XN_EXPECT(avgMs > 0.0f && avgMs < 8.0f);
 
     auto pixels = ReadbackTexture(ctx, dst);

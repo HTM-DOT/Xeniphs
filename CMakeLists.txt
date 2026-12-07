@@ -28,6 +28,11 @@ set(XENIPHS_SHADERS
     detail_luma_1x
     upscale_easu
     sharpen_rcas
+    flow_downsample
+    optical_flow_coarse
+    flow_median
+    scene_cut_reduce
+    temporal_stabilize
     fsrcnnx/fsrcnnx_p0
     fsrcnnx/fsrcnnx_p1
     fsrcnnx/fsrcnnx_p2
