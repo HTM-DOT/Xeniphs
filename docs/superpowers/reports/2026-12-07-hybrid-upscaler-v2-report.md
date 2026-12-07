@@ -127,3 +127,19 @@ These are all recorded as ledger rulings.
 - **Stage 4's cap has little headroom:** 1.60–1.68 ms against 1.7. The temporal pass is bandwidth-bound by the spec-mandated RGBA16F history (about 30 B per output pixel). A history in a 32-bit format, or fusing RCAS into the temporal pass, would free about 0.5 ms; either one needs a spec change.
 - **The temporal clamp limits noise stabilization at 1.5× upscale.** Neighboring output pixels are correlated, so the 3×3 σ is small and the effective α falls below 0.65. Shimmer reduction on real games still needs the owner's visual check.
 - **The smoke test uses a static, uninitialized source.** It doesn't load the bilinear-history path of the temporal pass; real gameplay will cost slightly more in Stage 4b.
+
+## 7. Owner feedback round (vs LS1): mouse, AA, HUD, softness
+
+Owner report after the first in-game test: "Mouse não se adapta, Imagem mole, baixo antialiass, HUD pobre".
+
+| Complaint | Cause found | Fix | Test (RED → GREEN) |
+|---|---|---|---|
+| Mouse doesn't follow the scaled image | The click-through overlay showed the scaled frame, but the system cursor stayed at game-resolution coordinates | `CursorOverlay`: clip the cursor to the game client, hide the system cursor (Magnification API), and composite the cursor sprite at the mapped position after the pipeline, every vblank, outside temporal history | `Cursor_MapsGameClientToContentRect`, `Cursor_RasterizesSystemArrowWithAlphaAndHotspot`, `Cursor_CompositesIntoBackBufferOnlyAtCursor` |
+| Weak AA | The text mask fired on any pixel with 4 outlier neighbors, which is the end pixel of every stair-step, so AA was off exactly on the jaggies (76/304 edge pixels masked) | Require 5 outliers; glyph strokes still qualify | `Hybrid_PreAa_StaircaseEdgeUnmaskedAndBlended`: 0/304 masked |
+| Poor HUD | 1 px strokes went through soft EASU luma plus bilinear chroma: 80% of stem contrast left at 1.5× | Text pixels take full-RGB sharp (area-correct) bilinear | `Hybrid_Text_StemsStaySharpAfterUpscale`: peak 0.80 → 1.00, 1 partial px |
+| Soft image | The temporal variance box could exclude the current sample, so static sharp detail was pulled toward the local mean every frame (drift up to 10/255) | Box always contains the current sample | `Hybrid_Temporal_StaticDetailIsNotSoftened`: drift 0/255 |
+| Soft image | The default sharpness of 0.35 put RCAS at 70% of its limit | Default 0.5 (full RCAS limit) | none (default value only) |
+
+Kept as the spec pins them: the AA edge threshold (0.08/0.06) and the span (≤ 8 taps), and the detail gain (0.6/0.8).
+
+**Smoke gate (after this round, 720p, 3 runs):** total 3.6–3.9 ms (budget 8.0); Stage 3 1.18–1.29 ms (cap 2.0; the text path adds about 0.1–0.2 ms). Stage 4 (flow + temporal) measures 1.93–2.08 ms against its 1.7 cap, so `--smoke-test` exits 1. This machine is measuring slower than at report time: the unchanged back-buffer copy swings 0.38–0.57 ms (0.38 then), and Stage 4 already read 1.72–2.11 ms before any change in this round. The fix that restores headroom is fusing RCAS into the temporal pass (it saves one full-res RGBA16F write and read); not done yet. An A/B with 10-bit intermediates was inside that noise, so the change was dropped.
