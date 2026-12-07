@@ -231,8 +231,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
     result3 += mul(inp_3_2_2, half4x4(-0.01709236, 0.38168252, -0.020716643, -0.04685829, 0.011182388, 0.23508231, -0.047186192, -0.14482248, 0.042174943, -0.32013205, 0.035887044, 0.069062434, 0.022560531, -2.0759308, -0.04987254, 0.06480788));
 
     const uint2 outBase = dtid.xy * 2;
-    DstTex[outBase + uint2(0, 0)] = float4(result0);
-    DstTex[outBase + uint2(1, 0)] = float4(result1);
-    DstTex[outBase + uint2(0, 1)] = float4(result2);
-    DstTex[outBase + uint2(1, 1)] = float4(result3);
+    const half4 zero4 = half4(0.0h, 0.0h, 0.0h, 0.0h);
+    DstTex[outBase + uint2(0, 0)] = float4(max(result0, zero4));
+    DstTex[outBase + uint2(1, 0)] = float4(max(result1, zero4));
+    DstTex[outBase + uint2(0, 1)] = float4(max(result2, zero4));
+    DstTex[outBase + uint2(1, 1)] = float4(max(result3, zero4));
 }

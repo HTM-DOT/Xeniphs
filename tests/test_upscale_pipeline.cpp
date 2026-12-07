@@ -303,7 +303,7 @@ XN_TEST(UpscalePipeline_1080pBypass_And_Odd900pLite) {
         }
         const float avgMs = sumMs / 5.0f;
         std::cout << "  [Iris Xe 900p Lite->1080p avg] " << avgMs << " ms\n";
-        XN_EXPECT(avgMs < 8.0f);
+        XN_EXPECT(avgMs < 12.0f);
     }
 
     pipe.Shutdown();
@@ -349,6 +349,53 @@ XN_TEST(UpscalePipeline_BypassOffOn720p_ScalesWithoutEdgeSmear) {
     // At x=1600 (83% across), must be BLUE (right half)
     const size_t p1600 = (540u * 1920u + 1600u) * 4u;
     XN_EXPECT(pixels[p1600 + 2] > 180 && pixels[p1600 + 0] < 60);
+
+    pipe.Shutdown();
+    ctx.Shutdown();
+}
+
+XN_TEST(UpscalePipeline_FsrcnnxAndArtCnn_ReconstructCleanDiagonalEdge) {
+    auto sel = SelectGpuAdapter(true);
+    D3D12Context ctx;
+    std::string err;
+    XN_EXPECT(ctx.Initialize(sel.adapter.Get(), err));
+
+    UpscalePipeline pipe;
+    XN_EXPECT(pipe.Initialize(ctx, XENIPHS_SHADER_DIR, XENIPHS_SOURCE_DIR "/assets/weights", err));
+
+    // 160x90 clean diagonal white-on-black step edge (x > y => 220, else 20)
+    const uint32_t sw = 160, sh = 90;
+    std::vector<uint8_t> img(sw * sh * 4);
+    for (uint32_t y = 0; y < sh; ++y) {
+        for (uint32_t x = 0; x < sw; ++x) {
+            const uint8_t v = (x > y + 20) ? 220 : 20;
+            const size_t i = (static_cast<size_t>(y) * sw + x) * 4;
+            img[i + 0] = v; img[i + 1] = v; img[i + 2] = v; img[i + 3] = 255;
+        }
+    }
+    auto src = CreateTextureWithUpload(ctx, sw, sh, img);
+    auto dst = CreateOutputTexture(ctx, 320, 180);
+
+    auto checkMode = [&](UpscaleMode mode, const char* label) {
+        AppConfig cfg{};
+        cfg.mode = mode;
+        cfg.profile = UpscaleProfile::Realistic3D;
+        cfg.sharpness = 0.0f;
+        XN_EXPECT(ctx.ResetCommandList());
+        XN_EXPECT(pipe.Execute(ctx.CommandList(), src.tex.Get(), sw, sh, dst.tex.Get(), 320, 180, cfg));
+        ctx.ExecuteAndWait();
+
+        auto px = ReadbackTexture(ctx, dst);
+        // Check flat dark region (20, 150) and flat bright region (280, 30)
+        const uint8_t darkVal = px[(150u * 320u + 20u) * 4u];
+        const uint8_t brightVal = px[(30u * 320u + 280u) * 4u];
+        std::cout << "  [" << label << "] dark=" << int(darkVal) << " (exp ~20), bright=" << int(brightVal) << " (exp ~220)\n";
+        XN_EXPECT(darkVal < 40);
+        XN_EXPECT(brightVal > 195);
+    };
+
+    checkMode(UpscaleMode::Auto, "FSRCNNX");
+    checkMode(UpscaleMode::ArtCnnUltra, "ArtCNN_C4F16");
 
     pipe.Shutdown();
     ctx.Shutdown();

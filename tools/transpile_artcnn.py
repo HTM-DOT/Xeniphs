@@ -131,6 +131,19 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 """
     elif 1 <= idx <= 5:
         # Input: 16ch tiled (2*SrcW x 2*SrcH) -> 16ch tiled (2*SrcW x 2*SrcH)
+        if p["is_relu"]:
+            store_lines = """    const uint2 outBase = dtid.xy * 2;
+    const half4 zero4 = half4(0.0h, 0.0h, 0.0h, 0.0h);
+    DstTex[outBase + uint2(0, 0)] = float4(max(result0, zero4));
+    DstTex[outBase + uint2(1, 0)] = float4(max(result1, zero4));
+    DstTex[outBase + uint2(0, 1)] = float4(max(result2, zero4));
+    DstTex[outBase + uint2(1, 1)] = float4(max(result3, zero4));"""
+        else:
+            store_lines = """    const uint2 outBase = dtid.xy * 2;
+    DstTex[outBase + uint2(0, 0)] = float4(result0);
+    DstTex[outBase + uint2(1, 0)] = float4(result1);
+    DstTex[outBase + uint2(0, 1)] = float4(result2);
+    DstTex[outBase + uint2(1, 1)] = float4(result3);"""
         return header + f"""
 Texture2D<float4> SrcTex : register(t0);
 RWTexture2D<float4> DstTex : register(u0);
@@ -162,11 +175,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 
 {math_lines}
 
-    const uint2 outBase = dtid.xy * 2;
-    DstTex[outBase + uint2(0, 0)] = float4(result0);
-    DstTex[outBase + uint2(1, 0)] = float4(result1);
-    DstTex[outBase + uint2(0, 1)] = float4(result2);
-    DstTex[outBase + uint2(1, 1)] = float4(result3);
+{store_lines}
 }}
 """
     else:
