@@ -219,6 +219,7 @@ bool UpscalePipeline::EnsureIntermediateTextures(uint32_t srcW, uint32_t srcH, U
         return true;
     }
 
+    ctx_->WaitForGpu();
     texPreclean_.Reset();
     texUpscaled2x_.Reset();
     cachedSrcW_ = srcW;
@@ -359,8 +360,9 @@ bool UpscalePipeline::Execute(ID3D12GraphicsCommandList* cmd,
     pc3.rectY = rect.y;
     pc3.rectW = rect.width;
     pc3.rectH = rect.height;
-    pc3.param0 = (plan == UpscalePlan::Bypass) ? 0u : 1u;
-    pc3.sharpness = cfg.sharpness;
+    const bool exact1to1 = (plan == UpscalePlan::Bypass && downscaleSrcW == rect.width && downscaleSrcH == rect.height);
+    pc3.param0 = exact1to1 ? 0u : 1u;
+    pc3.sharpness = (plan == UpscalePlan::Bypass) ? 0.0f : cfg.sharpness;
 
     cmd->SetPipelineState(psoDownscaleCas_.Get());
     cmd->SetComputeRoot32BitConstants(0, sizeof(PassConstants) / 4, &pc3, 0);

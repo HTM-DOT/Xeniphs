@@ -35,3 +35,15 @@ XN_TEST(D3D12Context_InitializesAndSyncsOnIrisXe) {
     ctx.ExecuteAndWait();
     ctx.Shutdown();
 }
+
+XN_TEST(D3D12Context_AbortCommandListAllowsSubsequentReset) {
+    auto res = SelectGpuAdapter(true);
+    XN_EXPECT(res.adapter != nullptr);
+    D3D12Context ctx;
+    std::string err;
+    XN_EXPECT(ctx.Initialize(res.adapter.Get(), err));
+    XN_EXPECT(ctx.ResetCommandList());
+    ctx.AbortCommandList();
+    XN_EXPECT(ctx.ResetCommandList());
+    ctx.ExecuteAndWait();
+}

@@ -173,7 +173,6 @@ int main(int argc, char** argv) {
         }
         targetHwnd = fg;
         scalingActive = true;
-        overlay.Show();
         tray.UpdateTooltip(L"Xeniphs (Iris Xe) — ATIVO (Ctrl+Alt+S)");
         std::cout << "[Xeniphs] Scaling ON (HWND=" << fg << ")\n";
     };
@@ -225,12 +224,16 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        if (frame.resource && frame.width > 0 && frame.height > 0) {
+        if (frame.hasNewFrame && frame.resource && frame.width > 0 && frame.height > 0) {
+            capture.WaitForCaptureOnQueue(ctx.Queue());
             if (ctx.ResetCommandList()) {
                 if (pipeline.Execute(ctx.CommandList(), frame.resource, frame.width, frame.height,
                                      overlay.OutputUavTexture(), overlay.Width(), overlay.Height(), cfg)) {
                     overlay.CopyOutputToBackBuffer(ctx.CommandList());
                     ctx.ExecuteAndWait();
+                    if (!overlay.IsVisible()) {
+                        overlay.Show();
+                    }
                     overlay.Present(true);
                     pipeline.ResolveTimings();
                     ++frameCounter;
@@ -240,6 +243,8 @@ int main(int argc, char** argv) {
                                   << " -> " << overlay.Width() << "x" << overlay.Height()
                                   << " | total=" << t.totalMs << "ms (cnn=" << t.cnnMs << "ms)\n";
                     }
+                } else {
+                    ctx.AbortCommandList();
                 }
             }
         } else {

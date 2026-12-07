@@ -309,3 +309,47 @@ XN_TEST(UpscalePipeline_1080pBypass_And_Odd900pLite) {
     pipe.Shutdown();
     ctx.Shutdown();
 }
+
+XN_TEST(UpscalePipeline_BypassOffOn720p_ScalesWithoutEdgeSmear) {
+    auto sel = SelectGpuAdapter(true);
+    D3D12Context ctx;
+    std::string err;
+    XN_EXPECT(ctx.Initialize(sel.adapter.Get(), err));
+
+    UpscalePipeline pipe;
+    XN_EXPECT(pipe.Initialize(ctx, XENIPHS_SHADER_DIR, XENIPHS_SOURCE_DIR "/assets/weights", err));
+
+    // Left half red (220, 20, 20), right half blue (20, 20, 220)
+    std::vector<uint8_t> img(1280 * 720 * 4);
+    for (uint32_t y = 0; y < 720; ++y) {
+        for (uint32_t x = 0; x < 1280; ++x) {
+            size_t i = (static_cast<size_t>(y) * 1280 + x) * 4;
+            bool left = (x < 640);
+            img[i + 0] = left ? 220 : 20;
+            img[i + 1] = 20;
+            img[i + 2] = left ? 20 : 220;
+            img[i + 3] = 255;
+        }
+    }
+
+    auto src = CreateTextureWithUpload(ctx, 1280, 720, img);
+    auto dst = CreateOutputTexture(ctx, 1920, 1080);
+
+    AppConfig cfg{};
+    cfg.mode = UpscaleMode::Off;
+    XN_EXPECT(ctx.ResetCommandList());
+    XN_EXPECT(pipe.Execute(ctx.CommandList(), src.tex.Get(), 1280, 720, dst.tex.Get(), 1920, 1080, cfg));
+    ctx.ExecuteAndWait();
+
+    auto pixels = ReadbackTexture(ctx, dst);
+    // At x=800 in 1920-wide output (41.6% across), must still be RED (left half)!
+    // If unscaled 1:1 copy was used, x=800 > 640 would be BLUE!
+    const size_t p800 = (540u * 1920u + 800u) * 4u;
+    XN_EXPECT(pixels[p800 + 0] > 180 && pixels[p800 + 2] < 60);
+    // At x=1600 (83% across), must be BLUE (right half)
+    const size_t p1600 = (540u * 1920u + 1600u) * 4u;
+    XN_EXPECT(pixels[p1600 + 2] > 180 && pixels[p1600 + 0] < 60);
+
+    pipe.Shutdown();
+    ctx.Shutdown();
+}

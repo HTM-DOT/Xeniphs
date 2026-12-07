@@ -59,7 +59,8 @@ def build_profile_weights(profile: str, channels: int) -> list[float]:
     # Stylized (BotW / OoT Remake) emphasizes clean contours slightly more than Realistic3D
     gain = 0.22 if profile == "stylized" else 0.15
     lap_gain = 0.18 if profile == "stylized" else 0.14
-    prelu_slope = -0.15 if profile == "stylized" else -0.25
+    # Positive PReLU slope preserves signed directional edges symmetrically (bright->dark & dark->bright)
+    prelu_slope = 0.85 if profile == "stylized" else 0.75
 
     data: list[float] = []
 

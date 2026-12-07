@@ -13,6 +13,8 @@ class OverlayWindow {
 public:
     static constexpr uint32_t kBufferCount = 2;
 
+    ~OverlayWindow() { Shutdown(); }
+
     bool Initialize(D3D12Context& ctx, HINSTANCE hInst, std::string& outError);
     void Show();
     void Hide();

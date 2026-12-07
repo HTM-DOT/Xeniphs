@@ -42,3 +42,24 @@ XN_TEST(WeightLoader_LoadsBakedRealisticFullAndLite) {
     XN_EXPECT(liteBlob.numLayers == 2);
     XN_EXPECT(!liteBlob.fp16Data.empty());
 }
+
+XN_TEST(WeightLoader_RejectsTruncatedPayloadAndWrongLayerCount) {
+    const auto tmpPath = std::filesystem::temp_directory_path() / "xeniphs_trunc.xnw";
+    {
+        std::ofstream f(tmpPath, std::ios::binary);
+        XnwHeader hdr{};
+        std::memcpy(hdr.magic, "XNW1", 4);
+        hdr.version = 1;
+        hdr.featureChannels = 8;
+        hdr.numLayers = 2;
+        hdr.payloadBytes = 16; // way too small for 15*8+4 = 124 fp16 values (248 bytes)
+        f.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+        uint16_t dummy[8]{};
+        f.write(reinterpret_cast<const char*>(dummy), sizeof(dummy));
+    }
+    WeightBlob blob;
+    std::string err;
+    XN_EXPECT(!LoadWeightBlob(tmpPath, blob, err));
+    XN_EXPECT(!err.empty());
+    std::filesystem::remove(tmpPath);
+}

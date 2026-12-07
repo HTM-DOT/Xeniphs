@@ -1,13 +1,11 @@
 #pragma once
 #include "gpu/d3d12_context.h"
-#include <atomic>
 #include <cstdint>
 #include <d3d11.h>
 #include <d3d12.h>
-#include <mutex>
+#include <memory>
 #include <string>
 #include <windows.h>
-#include <wrl/client.h>
 
 namespace xeniphs {
 
@@ -31,11 +29,14 @@ public:
     void Shutdown();
 
     CapturedFrame AcquireLatestFrame();
+    // Inserts GPU-side D3D12 Queue->Wait on the shared D3D11/D3D12 fence before reading CapturedFrame::resource
+    void WaitForCaptureOnQueue(ID3D12CommandQueue* queue) const;
+    bool HasSharedFence() const;
     HWND TargetHwnd() const { return targetHwnd_; }
 
 private:
     struct Impl;
-    Impl* impl_ = nullptr;
+    std::shared_ptr<Impl> impl_;
     D3D12Context* ctx_ = nullptr;
     HWND targetHwnd_ = nullptr;
 };

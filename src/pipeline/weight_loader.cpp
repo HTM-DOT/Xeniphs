@@ -36,8 +36,13 @@ bool LoadWeightBlob(const std::filesystem::path& path, WeightBlob& outBlob, std:
         outError = "Unsupported featureChannels (expected 4 or 8)";
         return false;
     }
-    if (hdr.payloadBytes == 0 || (hdr.payloadBytes % 2) != 0) {
-        outError = "Invalid FP16 payload byte count";
+    if (hdr.numLayers != 2) {
+        outError = "Unsupported numLayers (expected 2)";
+        return false;
+    }
+    const uint32_t minElements = 15u * hdr.featureChannels + 4u;
+    if (hdr.payloadBytes == 0 || (hdr.payloadBytes % 2) != 0 || (hdr.payloadBytes / 2) < minElements) {
+        outError = "Invalid or truncated FP16 payload byte count";
         return false;
     }
 

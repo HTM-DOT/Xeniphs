@@ -13,6 +13,8 @@ public:
     static constexpr uint32_t kMaxDescriptors = 128;
     static constexpr uint32_t kMaxTimestamps = 32;
 
+    ~D3D12Context() { Shutdown(); }
+
     bool Initialize(IDXGIAdapter1* adapter, std::string& outError);
     void Shutdown();
 
@@ -29,6 +31,7 @@ public:
     ID3D12GraphicsCommandList* CommandList() const { return cmdList_.Get(); }
 
     bool ResetCommandList();
+    void AbortCommandList();
     void ExecuteAndWait();
     void WaitForGpu();
 

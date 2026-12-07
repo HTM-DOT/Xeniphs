@@ -13,6 +13,8 @@ public:
         std::function<void()> onExit;
     };
 
+    ~HotkeyTray() { Shutdown(); }
+
     bool Initialize(HINSTANCE hInst, AppConfig& config, Callbacks callbacks, std::string& outError);
     void Shutdown();
     void UpdateTooltip(const std::wstring& statusText);

@@ -126,6 +126,12 @@ bool D3D12Context::ResetCommandList() {
     return true;
 }
 
+void D3D12Context::AbortCommandList() {
+    if (cmdList_) {
+        cmdList_->Close();
+    }
+}
+
 void D3D12Context::ExecuteAndWait() {
     cmdList_->Close();
     ID3D12CommandList* lists[] = { cmdList_.Get() };

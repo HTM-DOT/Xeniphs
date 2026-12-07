@@ -64,8 +64,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float16_t edgeH = abs(lNW - 2.0h * lN + lNE) + 2.0h * abs(lW - 2.0h * lM + lE) + abs(lSW - 2.0h * lS + lSE);
     float16_t edgeV = abs(lNW - 2.0h * lW + lSW) + 2.0h * abs(lN - 2.0h * lM + lS) + abs(lNE - 2.0h * lE + lSE);
 
-    // Smooth subtly along the edge tangent to reduce 720p pixel-staircase shimmer
-    float16_t3 tangentAvg = (edgeH >= edgeV) ? (0.5h * (cW + cE)) : (0.5h * (cN + cS));
+    // Smooth subtly ALONG the edge tangent (edgeH large => vertical edge => N-S tangent)
+    float16_t3 tangentAvg = (edgeH >= edgeV) ? (0.5h * (cN + cS)) : (0.5h * (cW + cE));
     float16_t blend = clamp((range - 0.06h) * 0.65h, 0.0h, 0.28h);
     float16_t3 outColor = lerp(cM, tangentAvg, blend);
 

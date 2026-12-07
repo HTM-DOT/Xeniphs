@@ -72,6 +72,7 @@ XN_TEST(WgcCapture_RejectsNullHwnd) {
 
     WgcCapture cap;
     XN_EXPECT(cap.Initialize(ctx, err));
+    XN_EXPECT(cap.HasSharedFence());
     XN_EXPECT(!cap.StartCapture(nullptr, err));
     XN_EXPECT(!err.empty());
 
